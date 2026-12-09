@@ -1,0 +1,588 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dnoe/x12lint/pkg/envelope"
+)
+
+var (
+	version = "0.1.0"
+	commit  = "dev"
+)
+
+const defaultAPIBase = "https://api.x12hook.dev"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, http.DefaultClient))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "-v", "--version", "version":
+		fmt.Fprintf(stdout, "x12lint %s (%s)\n", version, commit)
+		return 0
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	case "fmt":
+		return cmdFmt(rest, stdin, stdout, stderr)
+	case "check":
+		return cmdCheck(rest, stdin, stdout, stderr)
+	case "tree":
+		return cmdTree(rest, stdin, stdout, stderr)
+	case "redact":
+		return cmdRedact(rest, stdin, stdout, stderr)
+	case "parse":
+		return cmdParseAPI(rest, stdin, stdout, stderr, client)
+	case "generate":
+		return cmdGenerateAPI(rest, stdin, stdout, stderr, client)
+	case "mcp":
+		return cmdMCP(stdin, stdout, stderr, client)
+	default:
+		fmt.Fprintf(stderr, "unknown subcommand %q\n", sub)
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `x12lint — Fast ANSI X12 CLI, PII redactor & MCP server
+
+Usage:
+  x12lint check [--json] [file]           Verify ISA framing, trailers, CTT counts, HL DAG & SSCC-18 Mod-10
+  x12lint fmt [--single-line] [-o out]    Format X12 segments (one per line or single-line stream)
+  x12lint tree [file]                     Render ASCII 856 HL hierarchy tree & flag orphaned nodes
+  x12lint redact [-o out] [file]          Scrub N1/N3/N4/PER PII and PO1/IT1/TDS/SAC prices
+  x12lint parse --api [--ack 997|999]     Translate via api.x12hook.dev ($X12HOOK_API_KEY)
+  x12lint generate --api [file.json]      Generate raw X12 from canonical JSON via api.x12hook.dev
+  x12lint mcp                             Run JSON-RPC 2.0 Model Context Protocol stdio server
+  x12lint --version                       Print version`)
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, error) {
+	if len(args) == 0 || args[0] == "-" {
+		return io.ReadAll(io.LimitReader(stdin, 20<<20))
+	}
+	return os.ReadFile(args[0])
+}
+
+func writeOutput(outPath string, data []byte, stdout io.Writer) error {
+	if outPath == "" || outPath == "-" {
+		_, err := stdout.Write(data)
+		return err
+	}
+	return os.WriteFile(outPath, data, 0o644)
+}
+
+func cmdFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	single := fs.Bool("single-line", false, "emit single-line stream")
+	outPath := fs.String("o", "", "output file path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+	formatted, err := envelope.Format(raw, *single)
+	if err != nil {
+		fmt.Fprintf(stderr, "format error: %v\n", err)
+		return 1
+	}
+	if err := writeOutput(*outPath, formatted, stdout); err != nil {
+		fmt.Fprintf(stderr, "write error: %v\n", err)
+		return 2
+	}
+	return 0
+}
+
+func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "output JSON report")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+	ic, err := envelope.Parse(raw)
+	if err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{
+				"ok":    false,
+				"error": err.Error(),
+			})
+		} else {
+			fmt.Fprintf(stderr, "ERROR: %v\n", err)
+		}
+		return 1
+	}
+	issues := envelope.Validate(ic)
+	hasErr := envelope.HasErrors(issues)
+	if *jsonOut {
+		_ = json.NewEncoder(stdout).Encode(map[string]any{
+			"ok":         !hasErr,
+			"delimiters": ic.Delimiters,
+			"groups":     len(ic.Groups),
+			"issues":     issues,
+		})
+	} else {
+		fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q groups=%d bytes=%d\n",
+			ic.Delimiters.ElementStr, ic.Delimiters.CompStr, ic.Delimiters.SegStr, len(ic.Groups), ic.ByteLen)
+		if len(issues) == 0 {
+			fmt.Fprintln(stdout, "OK: all envelope, trailer, CTT, HL, and SSCC-18 checks passed")
+		} else {
+			for _, iss := range issues {
+				fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+			}
+		}
+	}
+	if hasErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("tree", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+	ic, err := envelope.Parse(raw)
+	if err != nil {
+		fmt.Fprintf(stderr, "parse error: %v\n", err)
+		return 1
+	}
+	hasErr := false
+	for _, g := range ic.Groups {
+		for i := range g.TransactionSets {
+			ts := &g.TransactionSets[i]
+			tree, issues := envelope.BuildHLTree(ts)
+			fmt.Fprintf(stdout, "=== ST*%s*%s (%d bytes) ===\n", ts.ST01, ts.ST02, ts.ByteLen)
+			fmt.Fprintln(stdout, envelope.RenderHLTreeASCII(ts, tree))
+			for _, iss := range issues {
+				fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+				if iss.Severity == "error" {
+					hasErr = true
+				}
+			}
+		}
+	}
+	if hasErr {
+		return 1
+	}
+	return 0
+}
+
+func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	outPath := fs.String("o", "", "output file path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+	redacted, err := envelope.Redact(raw)
+	if err != nil {
+		fmt.Fprintf(stderr, "redact error: %v\n", err)
+		return 1
+	}
+	if err := writeOutput(*outPath, redacted, stdout); err != nil {
+		fmt.Fprintf(stderr, "write error: %v\n", err)
+		return 2
+	}
+	return 0
+}
+
+func apiEndpoint(override string) string {
+	if strings.TrimSpace(override) != "" {
+		return strings.TrimRight(strings.TrimSpace(override), "/")
+	}
+	if v := strings.TrimSpace(os.Getenv("X12HOOK_API_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return defaultAPIBase
+}
+
+func cmdParseAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
+	fs := flag.NewFlagSet("parse", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	useAPI := fs.Bool("api", false, "call hosted x12hook translation API")
+	ack := fs.String("ack", "", "synthesize ack: 997 or 999")
+	strict := fs.Bool("strict", false, "enable strict mode")
+	endpoint := fs.String("endpoint", "", "API base URL override")
+	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*useAPI {
+		fmt.Fprintln(stderr, "parse requires --api (use 'x12lint check' or 'x12lint tree' for offline inspection)")
+		return 2
+	}
+	apiKey := strings.TrimSpace(os.Getenv("X12HOOK_API_KEY"))
+	if apiKey == "" {
+		fmt.Fprintln(stderr, "X12HOOK_API_KEY is not set. Get a free 100-set/mo sandbox key at https://x12hook.dev")
+		return 3
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+
+	u := apiEndpoint(*endpoint) + "/v1/parse"
+	var q []string
+	if *ack != "" {
+		q = append(q, "ack="+*ack)
+	}
+	if *strict {
+		q = append(q, "strict=true")
+	}
+	if len(q) > 0 {
+		u += "?" + strings.Join(q, "&")
+	}
+	return callX12HookAPI(client, u, apiKey, "text/plain; charset=utf-8", *spendCap, raw, stdout, stderr)
+}
+
+func cmdGenerateAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
+	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	useAPI := fs.Bool("api", false, "call hosted x12hook generation API")
+	endpoint := fs.String("endpoint", "", "API base URL override")
+	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*useAPI {
+		fmt.Fprintln(stderr, "generate requires --api")
+		return 2
+	}
+	apiKey := strings.TrimSpace(os.Getenv("X12HOOK_API_KEY"))
+	if apiKey == "" {
+		fmt.Fprintln(stderr, "X12HOOK_API_KEY is not set. Get a free 100-set/mo sandbox key at https://x12hook.dev")
+		return 3
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "read error: %v\n", err)
+		return 2
+	}
+	u := apiEndpoint(*endpoint) + "/v1/generate"
+	return callX12HookAPI(client, u, apiKey, "application/json", *spendCap, raw, stdout, stderr)
+}
+
+func callX12HookAPI(client *http.Client, targetURL, apiKey, contentType, spendCap string, body []byte, stdout, stderr io.Writer) int {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(body))
+	if err != nil {
+		fmt.Fprintf(stderr, "request build error: %v\n", err)
+		return 2
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("User-Agent", "x12lint/"+version)
+	if spendCap != "" {
+		req.Header.Set("X-Spend-Cap-USD", spendCap)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Fprintf(stderr, "API error: %v\n", err)
+		return 2
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		_, _ = stdout.Write(respBody)
+		if len(respBody) > 0 && respBody[len(respBody)-1] != '\n' {
+			_, _ = stdout.Write([]byte{'\n'})
+		}
+		return 0
+	case http.StatusUnauthorized, http.StatusTooManyRequests:
+		fmt.Fprintf(stderr, "HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return 3
+	case http.StatusUnprocessableEntity:
+		fmt.Fprintf(stderr, "HTTP 422: %s\n", strings.TrimSpace(string(respBody)))
+		if bytes.Contains(respBody, []byte("ERR_HIPAA_PROHIBITED")) {
+			return 2
+		}
+		return 1
+	default:
+		fmt.Fprintf(stderr, "HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return 1
+	}
+}
+
+// --- Pure stdlib JSON-RPC 2.0 MCP Server ---
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	scanner := bufio.NewScanner(stdin)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	enc := json.NewEncoder(stdout)
+
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var req rpcRequest
+		if err := json.Unmarshal(line, &req); err != nil {
+			_ = enc.Encode(rpcResponse{
+				JSONRPC: "2.0",
+				Error:   &rpcError{Code: -32700, Message: "parse error"},
+			})
+			continue
+		}
+		if req.Method == "notifications/initialized" || len(req.ID) == 0 {
+			continue
+		}
+		resp := handleMCPRequest(req, client)
+		_ = enc.Encode(resp)
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintf(stderr, "mcp stdin error: %v\n", err)
+		return 2
+	}
+	return 0
+}
+
+func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
+	switch req.Method {
+	case "initialize":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities": map[string]any{
+					"tools": map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "x12lint",
+					"version": version,
+				},
+			},
+		}
+	case "tools/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"tools": []map[string]any{
+					{
+						"name":        "x12_check_envelope",
+						"description": "Offline check of X12 ISA framing, trailers (SE01/GE01/IEA01), CTT counts, 856 HL DAG hierarchy, and GS1 SSCC-18 Mod-10 check digits.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"x12": map[string]any{"type": "string", "description": "Raw X12 payload"},
+							},
+							"required": []string{"x12"},
+						},
+					},
+					{
+						"name":        "x12_redact_fixture",
+						"description": "Offline PII and price scrubber for X12 fixtures (N1/N2/N3/N4/PER and PO104/IT104/TDS/SAC05) preserving exact byte offsets and trailer counts.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"x12": map[string]any{"type": "string", "description": "Raw X12 payload"},
+							},
+							"required": []string{"x12"},
+						},
+					},
+					{
+						"name":        "x12_parse_to_json",
+						"description": "Calls api.x12hook.dev/v1/parse using $X12HOOK_API_KEY to return domain-normalized JSON and optional 997/999 Ack.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"x12": map[string]any{"type": "string", "description": "Raw X12 payload"},
+								"ack": map[string]any{"type": "string", "description": "Optional ack format: 997 or 999"},
+							},
+							"required": []string{"x12"},
+						},
+					},
+					{
+						"name":        "x12_generate_from_json",
+						"description": "Calls api.x12hook.dev/v1/generate using $X12HOOK_API_KEY to serialize canonical JSON into deterministic raw X12.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"payload": map[string]any{"type": "object", "description": "Canonical JSON generate request"},
+							},
+							"required": []string{"payload"},
+						},
+					},
+				},
+			},
+		}
+	case "tools/call":
+		var params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params"}}
+		}
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  dispatchMCPTool(params.Name, params.Arguments, client),
+		}
+	default:
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32601, Message: "method not found"},
+		}
+	}
+}
+
+func mcpTextResult(text string, isErr bool) map[string]any {
+	return map[string]any{
+		"content": []map[string]any{
+			{"type": "text", "text": text},
+		},
+		"isError": isErr,
+	}
+}
+
+func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) map[string]any {
+	switch name {
+	case "x12_check_envelope":
+		var args struct {
+			X12 string `json:"x12"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return mcpTextResult("invalid arguments: "+err.Error(), true)
+		}
+		ic, err := envelope.Parse([]byte(args.X12))
+		if err != nil {
+			return mcpTextResult(fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error()), true)
+		}
+		issues := envelope.Validate(ic)
+		out, _ := json.MarshalIndent(map[string]any{
+			"ok":         !envelope.HasErrors(issues),
+			"delimiters": ic.Delimiters,
+			"groups":     len(ic.Groups),
+			"issues":     issues,
+		}, "", "  ")
+		return mcpTextResult(string(out), envelope.HasErrors(issues))
+
+	case "x12_redact_fixture":
+		var args struct {
+			X12 string `json:"x12"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return mcpTextResult("invalid arguments: "+err.Error(), true)
+		}
+		redacted, err := envelope.Redact([]byte(args.X12))
+		if err != nil {
+			return mcpTextResult("redact error: "+err.Error(), true)
+		}
+		return mcpTextResult(string(redacted), false)
+
+	case "x12_parse_to_json", "x12_generate_from_json":
+		apiKey := strings.TrimSpace(os.Getenv("X12HOOK_API_KEY"))
+		if apiKey == "" {
+			return mcpTextResult("X12HOOK_API_KEY is not set. Grab a free 100-set/mo sandbox API key at https://x12hook.dev and export X12HOOK_API_KEY before calling "+name+".", true)
+		}
+		var targetPath string
+		var ctype string
+		var body []byte
+		if name == "x12_parse_to_json" {
+			var args struct {
+				X12 string `json:"x12"`
+				Ack string `json:"ack"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return mcpTextResult("invalid arguments: "+err.Error(), true)
+			}
+			targetPath = "/v1/parse"
+			if args.Ack == "997" || args.Ack == "999" {
+				targetPath += "?ack=" + args.Ack
+			}
+			ctype = "text/plain; charset=utf-8"
+			body = []byte(args.X12)
+		} else {
+			var args struct {
+				Payload json.RawMessage `json:"payload"`
+			}
+			if err := json.Unmarshal(rawArgs, &args); err != nil {
+				return mcpTextResult("invalid arguments: "+err.Error(), true)
+			}
+			targetPath = "/v1/generate"
+			ctype = "application/json"
+			body = args.Payload
+		}
+		var outBuf, errBuf bytes.Buffer
+		code := callX12HookAPI(client, apiEndpoint("")+targetPath, apiKey, ctype, "", body, &outBuf, &errBuf)
+		if code != 0 {
+			return mcpTextResult(errBuf.String(), true)
+		}
+		return mcpTextResult(outBuf.String(), false)
+
+	default:
+		return mcpTextResult("unknown tool: "+name, true)
+	}
+}
