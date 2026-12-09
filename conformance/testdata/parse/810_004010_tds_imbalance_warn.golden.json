@@ -1,0 +1,63 @@
+{
+  "ack_status": "A",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 139,
+      "control_number": "0001",
+      "document": {
+        "balanced": false,
+        "computed_sum_cents": 10000,
+        "invoice_date": "20261208",
+        "invoice_number": "INV-88211",
+        "lines": [
+          {
+            "extended_cents": 10000,
+            "line_number": "1",
+            "quantity": 10,
+            "unit_price": "10.00",
+            "uom": "EA",
+            "vendor_sku": "SKU-1"
+          }
+        ],
+        "parties": [
+          {
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "TARGET AP",
+            "qualifier": "BT"
+          }
+        ],
+        "po_date": "20261201",
+        "po_number": "PO-4491820",
+        "total_cents": 10500,
+        "total_decimal": "105.00"
+      },
+      "issues": [
+        {
+          "ak3_code": "8",
+          "ak4_code": "7",
+          "bad_val": "10500",
+          "category": "business",
+          "code": "WARN_TDS_IMBALANCE",
+          "elem_ref": "610",
+          "element_pos": 1,
+          "message": "Seg #5 (TDS01): Declared 10500 cents (105.00) differs from reconciled line+SAC+TXI sum 10000 cents",
+          "scope": "set",
+          "segment_id": "TDS",
+          "segment_pos": 5,
+          "severity": "warning"
+        }
+      ],
+      "transaction_set": "810",
+      "version": "004010"
+    }
+  ]
+}

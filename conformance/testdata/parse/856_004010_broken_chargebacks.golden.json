@@ -1,0 +1,133 @@
+{
+  "ack_status": "E",
+  "ack_type": "997",
+  "ack_x12": "ISA*00*          *00*          *01*006949550      *ZZ*ACMESUPPLIER   *260101*0000*U*00401*000000777*0*P*>~\nGS*FA*006949550*ACMESUPPLIER*20260101*0000*777*X*004010~\nST*997*0001~\nAK1*SH*2008~\nAK2*856*0001~\nAK3*MAN*7**8~\nAK4*2*87*7*000012345600000019~\nAK3*HL*8**8~\nAK4*2*734*7*99~\nAK5*R*5*4~\nAK9*R*1*1*0~\nSE*10*0001~\nGE*1*777~\nIEA*1*000000777~\n",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": false,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 235,
+      "control_number": "0001",
+      "document": {
+        "asn_number": "ASN-BAD-99",
+        "hierarchy_model": "SOTPI_PICK_AND_PACK",
+        "hl_tree": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "hl_id": "3",
+                    "level_code": "T",
+                    "parent_id": "2",
+                    "sscc18": "000012345600000019",
+                    "sscc18_mod10_valid": false
+                  }
+                ],
+                "hl_id": "2",
+                "level_code": "O",
+                "parent_id": "1",
+                "po_number": "PO-4491820"
+              }
+            ],
+            "hl_id": "1",
+            "level_code": "S"
+          },
+          {
+            "children": [
+              {
+                "hl_id": "5",
+                "level_code": "I",
+                "parent_id": "4",
+                "quantity": 24,
+                "uom": "EA",
+                "upc": "012345678905",
+                "vendor_sku": "SKU-4410"
+              }
+            ],
+            "hl_id": "4",
+            "level_code": "P",
+            "orphaned": true,
+            "parent_id": "99",
+            "sscc18": "000012345600000025",
+            "sscc18_mod10_valid": true
+          }
+        ],
+        "orders": [
+          {
+            "pallets": [
+              {
+                "hl_id": "3",
+                "sscc18": "000012345600000019",
+                "sscc18_mod10_valid": false
+              }
+            ],
+            "po_number": "PO-4491820"
+          }
+        ],
+        "orphaned_nodes": [
+          {
+            "hl_id": "4",
+            "invalid_parent_hl02": "99",
+            "level": "P"
+          }
+        ],
+        "purpose_code": "00",
+        "ship_date": "20261208",
+        "ship_time": "2145",
+        "structure_code": "0001"
+      },
+      "issues": [
+        {
+          "ak3_code": "8",
+          "ak4_code": "7",
+          "bad_val": "000012345600000019",
+          "category": "business",
+          "code": "ERR_SSCC18_MOD10",
+          "elem_ref": "87",
+          "element_pos": 2,
+          "message": "Seg #7 (MAN*GM): Invalid GS1 SSCC-18 Mod-10 check digit — expected '8', got '9'",
+          "scope": "set",
+          "segment_id": "MAN",
+          "segment_pos": 7,
+          "severity": "error"
+        },
+        {
+          "ak3_code": "8",
+          "ak4_code": "7",
+          "bad_val": "99",
+          "category": "business",
+          "code": "ERR_HL_ORPHAN_PARENT",
+          "elem_ref": "734",
+          "element_pos": 2,
+          "message": "Seg #8 (HL*4*99*P): Orphaned HL02 parent ID '99' does not exist in prior HL hierarchy",
+          "scope": "set",
+          "segment_id": "HL",
+          "segment_pos": 8,
+          "severity": "error"
+        },
+        {
+          "ak5_code": "4",
+          "bad_val": "21",
+          "category": "syntax",
+          "code": "ERR_SE01_COUNT_MISMATCH",
+          "elem_ref": "96",
+          "element_pos": 1,
+          "message": "Seg #14 (SE01): Declared 21 segments, actual ST..SE count is 14",
+          "scope": "set",
+          "segment_id": "SE",
+          "segment_pos": 14,
+          "severity": "error"
+        }
+      ],
+      "transaction_set": "856",
+      "version": "004010"
+    }
+  ]
+}

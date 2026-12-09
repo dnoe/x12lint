@@ -1,0 +1,86 @@
+{
+  "transaction_set": "204",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "SHIPPER3PL",
+    "receiver_qualifier": "02",
+    "receiver_id": "FEDX",
+    "control_number": "000003009",
+    "group_control": "3009",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "1400",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "carrier_scac": "FEDX",
+    "shipment_id": "SHP-20401",
+    "payment_method": "PP",
+    "purpose_code": "00",
+    "references": [
+      {
+        "qualifier": "BM",
+        "value": "BOL-778120"
+      }
+    ],
+    "parties": [
+      {
+        "qualifier": "BT",
+        "name": "ACME LOGISTICS AP",
+        "id_qualifier": "92",
+        "id": "BT01"
+      }
+    ],
+    "stops": [
+      {
+        "sequence": 1,
+        "reason_code": "LD",
+        "windows": [
+          {
+            "qualifier": "10",
+            "date": "20261209",
+            "time_code": "E",
+            "time": "0800"
+          }
+        ],
+        "facility": {
+          "qualifier": "SF",
+          "name": "PITTSBURGH PLANT",
+          "id_qualifier": "92",
+          "id": "PITT",
+          "city": "PITTSBURGH",
+          "state": "PA",
+          "postal_code": "15201",
+          "country": "US"
+        },
+        "order_id": "PO-4491820",
+        "description": "PALLETIZED BOTTLES",
+        "weight": 1000,
+        "weight_unit": "K",
+        "pieces": 10
+      },
+      {
+        "sequence": 2,
+        "reason_code": "UL",
+        "windows": [
+          {
+            "qualifier": "68",
+            "date": "20261211",
+            "time_code": "E",
+            "time": "1400"
+          }
+        ],
+        "facility": {
+          "qualifier": "ST",
+          "name": "TARGET DC 0558",
+          "id_qualifier": "92",
+          "id": "0558"
+        }
+      }
+    ],
+    "total_weight": 1000,
+    "weight_unit": "K",
+    "total_charge_cents": 125000
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "transaction_set": "945",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "WAREHOUSE3PL",
+    "receiver_qualifier": "ZZ",
+    "receiver_id": "ACMEDEPOSITOR",
+    "control_number": "000003008",
+    "group_control": "3008",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "1600",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "reporting_code": "F",
+    "depositor_order_number": "ORD-940100",
+    "ship_date": "20261208",
+    "shipment_id": "SHP-5501",
+    "agent_shipment_id": "AGT-1",
+    "po_number": "PO-9901",
+    "carrier_method": "M",
+    "carrier_scac": "FEDX",
+    "tracking_number": "1Z999AA10123456784",
+    "parties": [
+      {
+        "qualifier": "SF",
+        "name": "MIDWEST 3PL",
+        "id_qualifier": "92",
+        "id": "WH01"
+      }
+    ],
+    "lines": [
+      {
+        "assign_number": "1",
+        "status_code": "CC",
+        "ordered_qty": 12,
+        "shipped_qty": 12,
+        "uom": "EA",
+        "upc": "012345678905",
+        "sku": "SKU-4410",
+        "tracking_qualifier": "GM",
+        "tracking_or_sscc": "000012345600000018"
+      }
+    ]
+  }
+}

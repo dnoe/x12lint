@@ -1,0 +1,56 @@
+{
+  "transaction_set": "856",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMESUPPLIER",
+    "receiver_qualifier": "01",
+    "receiver_id": "006949550",
+    "control_number": "000003004",
+    "group_control": "3004",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "2145",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "purpose_code": "00",
+    "asn_number": "ASN-90412",
+    "ship_date": "20261208",
+    "ship_time": "2145",
+    "structure_code": "0001",
+    "bol_number": "BOL-778120",
+    "carrier_scac": "FEDX",
+    "carrier_service": "FEDEX GROUND",
+    "ship_to": {
+      "qualifier": "ST",
+      "name": "TARGET DC 0558",
+      "id_qualifier": "92",
+      "id": "0558"
+    },
+    "orders": [
+      {
+        "po_number": "PO-4491820",
+        "po_date": "20261201",
+        "pallets": [
+          {
+            "sscc18": "000012345600000018",
+            "cartons": [
+              {
+                "sscc18": "000012345600000025",
+                "items": [
+                  {
+                    "upc": "012345678905",
+                    "vendor_sku": "SKU-4410",
+                    "quantity": 24,
+                    "uom": "EA"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

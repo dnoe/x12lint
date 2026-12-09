@@ -1,0 +1,37 @@
+{
+  "transaction_set": "214",
+  "envelope": {
+    "sender_qualifier": "02",
+    "sender_id": "FEDX",
+    "receiver_qualifier": "ZZ",
+    "receiver_id": "ACMESUPPLIER",
+    "control_number": "000003010",
+    "group_control": "3010",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "1830",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "pro_number": "778120994",
+    "bol_number": "BOL-778120",
+    "carrier_scac": "FEDX",
+    "events": [
+      {
+        "assign_number": "1",
+        "status_code": "AF",
+        "reason_code": "NS",
+        "date": "20261208",
+        "time": "1815",
+        "timezone": "ET",
+        "city": "PITTSBURGH",
+        "state": "PA",
+        "country": "US",
+        "equipment_id": "TRL-9901",
+        "weight_lbs": 412,
+        "handling_units": 24
+      }
+    ]
+  }
+}

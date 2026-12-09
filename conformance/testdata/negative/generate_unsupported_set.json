@@ -1,0 +1,10 @@
+{
+  "transaction_set": "860",
+  "envelope": {
+    "sender_id": "ACME",
+    "receiver_id": "TARGET",
+    "date": "20261208",
+    "time": "1200"
+  },
+  "document": {}
+}

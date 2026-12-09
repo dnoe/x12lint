@@ -1,0 +1,52 @@
+{
+  "transaction_set": "810",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMESUPPLIER",
+    "receiver_qualifier": "01",
+    "receiver_id": "006949550",
+    "control_number": "000003006",
+    "group_control": "3006",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "2210",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "invoice_date": "20261208",
+    "invoice_number": "INV-88210",
+    "po_date": "20261201",
+    "po_number": "PO-4491820",
+    "terms_type_code": "01",
+    "terms_net_days": 30,
+    "parties": [
+      {
+        "qualifier": "BT",
+        "name": "TARGET AP",
+        "id_qualifier": "92",
+        "id": "0558"
+      }
+    ],
+    "lines": [
+      {
+        "line_number": "1",
+        "quantity": 24,
+        "uom": "EA",
+        "unit_price": "12.50",
+        "upc": "012345678905",
+        "vendor_sku": "SKU-4410",
+        "description": "THERMAL BOTTLE 24OZ"
+      }
+    ],
+    "charges_allowances": [
+      {
+        "indicator": "C",
+        "code": "D240",
+        "amount_cents": 1500,
+        "description": "FREIGHT CHARGE"
+      }
+    ],
+    "carrier_scac": "FEDX"
+  }
+}

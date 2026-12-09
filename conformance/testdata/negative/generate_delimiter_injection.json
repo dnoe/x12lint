@@ -1,0 +1,21 @@
+{
+  "transaction_set": "850",
+  "envelope": {
+    "sender_id": "ACME",
+    "receiver_id": "TARGET",
+    "date": "20261208",
+    "time": "1200"
+  },
+  "document": {
+    "po_number": "PO-1~N1*ST*INJECT*92*1",
+    "po_date": "20261208",
+    "lines": [
+      {
+        "line_id": "1",
+        "quantity": 1,
+        "uom": "EA",
+        "unit_price": "1.00"
+      }
+    ]
+  }
+}

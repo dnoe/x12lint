@@ -1,0 +1,60 @@
+{
+  "ack_status": "A",
+  "ack_type": "997",
+  "ack_x12": "ISA*00*          *00*          *01*006949550      *ZZ*ACMESUPPLIER   *260101*0000*U*00401*000000777*0*P*>~\nGS*FA*006949550*ACMESUPPLIER*20260101*0000*777*X*004010~\nST*997*0001~\nAK1*PO*2017~\nAK2*850*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\nISA*00*          *00*          *01*006949550      *ZZ*ACMESUPPLIER   *260101*0000*U*00401*000000777*0*P*>~\nGS*FA*006949550*ACMESUPPLIER*20260101*0000*777*X*004010~\nST*997*0001~\nAK1*IN*2018~\nAK2*810*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\n",
+  "billable_units": 2,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 80,
+      "control_number": "0001",
+      "document": {
+        "lines": [
+          {
+            "line_id": "1",
+            "quantity": 10,
+            "unit_price": "5.00",
+            "uom": "EA"
+          }
+        ],
+        "order_type_code": "NE",
+        "po_date": "20261208",
+        "po_number": "PO-MULTI-1",
+        "purpose_code": "00"
+      },
+      "transaction_set": "850",
+      "version": "004010"
+    },
+    {
+      "byte_length": 104,
+      "control_number": "0001",
+      "document": {
+        "balanced": true,
+        "computed_sum_cents": 5000,
+        "invoice_date": "20261208",
+        "invoice_number": "INV-MULTI-2",
+        "lines": [
+          {
+            "extended_cents": 5000,
+            "line_number": "1",
+            "quantity": 10,
+            "unit_price": "5.00",
+            "uom": "EA"
+          }
+        ],
+        "po_date": "20261208",
+        "po_number": "PO-MULTI-1",
+        "total_cents": 5000,
+        "total_decimal": "50.00"
+      },
+      "transaction_set": "810",
+      "version": "004010"
+    }
+  ]
+}

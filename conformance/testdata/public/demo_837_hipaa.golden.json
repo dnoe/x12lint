@@ -1,0 +1,37 @@
+{
+  "ack_997_raw": "// Terminated at Pre-Parse Non-HIPAA Firewall (HTTP 422).\n// Zero PHI parsed or retained; 0 metered units billed.",
+  "ack_status": "HIPAA_BLOCKED",
+  "billable_units": 0,
+  "byte_length": 271,
+  "canonical_json": {
+    "billable_units": 0,
+    "detected_gs08": "005010X222A1",
+    "detected_st01": "",
+    "error_code": "ERR_HIPAA_PROHIBITED",
+    "http_status": 422,
+    "message": "x12hook is strictly scoped to non-HIPAA supply-chain and freight EDI."
+  },
+  "delimiters": {
+    "element": "*",
+    "segment": "~",
+    "sub_element": ">"
+  },
+  "errors": [
+    {
+      "ak4_code": "7",
+      "code": "ERR_HIPAA_PROHIBITED",
+      "element_pos": 1,
+      "message": "HTTP 422 ERR_HIPAA_PROHIBITED: Healthcare transaction set ST* (005010X222A1) blocked at pre-parse firewall. Payload discarded; 0 units billed.",
+      "segment_id": "ST",
+      "segment_pos": 1,
+      "severity": "error"
+    }
+  ],
+  "hl_tree_ascii": "// Blocked by Pre-Parse Non-HIPAA Firewall",
+  "http_status": 422,
+  "ok": false,
+  "parse_time_us": 0,
+  "raw_ast_comparison": {
+    "blocked_at_firewall": true
+  }
+}

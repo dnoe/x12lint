@@ -1,0 +1,129 @@
+{
+  "ack_997_raw": "ST*997*0001~                // 997 Functional Acknowledgment\nAK1*IN*890~                 // Functional Group 'IN' Control #890\nAK2*810*0001~               // Transaction Set 810 Control #0001\nAK5*A~                      // Transaction Set ACCEPTED (0 Errors)\nAK9*A*1*1*1~                // Group ACCEPTED (1 Received, 1 Accepted)\nSE*6*0001~                  // Exact 997 Trailer Count (6 segments)",
+  "ack_status": "A",
+  "billable_units": 1,
+  "byte_length": 413,
+  "canonical_json": {
+    "balanced": true,
+    "computed_sum_cents": 31500,
+    "invoice_date": "20261208",
+    "invoice_number": "INV-88210",
+    "lines": [
+      {
+        "allowances": [
+          {
+            "amount_cents": 1500,
+            "code": "D240",
+            "description": "FREIGHT CHARGE",
+            "indicator": "C"
+          }
+        ],
+        "extended_cents": 30000,
+        "line_number": "1",
+        "quantity": 24,
+        "unit_price": "12.50",
+        "uom": "EA",
+        "upc": "012345678905",
+        "vendor_sku": "SKU-4410"
+      }
+    ],
+    "parties": [
+      {
+        "id": "0558",
+        "id_qualifier": "92",
+        "name": "RETAIL AP",
+        "qualifier": "BT"
+      }
+    ],
+    "po_date": "20261201",
+    "po_number": "PO-4491820",
+    "terms_net_days": 30,
+    "terms_type_code": "01",
+    "total_cents": 31500,
+    "total_decimal": "315.00"
+  },
+  "delimiters": {
+    "element": "*",
+    "segment": "~",
+    "sub_element": ">"
+  },
+  "errors": null,
+  "hl_tree_ascii": "// No HL segments parsed",
+  "http_status": 200,
+  "ok": true,
+  "parse_time_us": 0,
+  "raw_ast_comparison": {
+    "_note": "Raw syntax parsers emit positional element arrays without domain typing, implied decimal normalization, or chargeback checks.",
+    "segments": [
+      {
+        "BIG": [
+          "20261208",
+          "INV-88210",
+          "20261201",
+          "PO-4491820"
+        ]
+      },
+      {
+        "N1": [
+          "BT",
+          "RETAIL AP",
+          "92",
+          "0558"
+        ]
+      },
+      {
+        "ITD": [
+          "01",
+          "3",
+          "2",
+          "",
+          "10",
+          "",
+          "30"
+        ]
+      },
+      {
+        "IT1": [
+          "1",
+          "24",
+          "EA",
+          "12.50",
+          "",
+          "UP",
+          "012345678905",
+          "VP",
+          "SKU-4410"
+        ]
+      },
+      {
+        "SAC": [
+          "C",
+          "D240",
+          "",
+          "",
+          "1500",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "FREIGHT CHARGE"
+        ]
+      },
+      {
+        "TDS": [
+          "31500"
+        ]
+      },
+      {
+        "CTT": [
+          "1"
+        ]
+      }
+    ]
+  }
+}

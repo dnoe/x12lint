@@ -1,0 +1,195 @@
+{
+  "ack_997_raw": "ST*997*0001~                // 997 Functional Acknowledgment\nAK1*SH*842~                 // Functional Group 'SH' Control #842\nAK2*856*0001~               // Transaction Set 856 Control #0001\nAK3*MAN*11**8~              // Seg #11 (MAN): Segment Error\nAK4*2*87*7*000012345600000019~  // Elem MAN02: ERR_SSCC18_MOD10\nAK3*HL*12**8~               // Seg #12 (HL): Segment Error\nAK4*2*734*7*99~             // Elem HL02: ERR_HL_ORPHAN_PARENT\nAK5*R*5*4~                  // Transaction Set REJECTED (5,4)\nAK9*R*1*1*0~                // Group REJECTED (1 Received, 0 Accepted)\nSE*10*0001~                 // Exact 997 Trailer Count (10 segments)",
+  "ack_status": "R",
+  "billable_units": 1,
+  "byte_length": 533,
+  "canonical_json": {
+    "asn_number": "ASN-90412",
+    "bol_number": "BOL-778120",
+    "carrier_scac": "FEDX",
+    "carrier_service": "FEDEX GROUND",
+    "hierarchy_model": "SOTPI_PICK_AND_PACK",
+    "hl_tree": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "hl_id": "3",
+                "level_code": "T",
+                "parent_id": "2",
+                "sscc18": "000012345600000019",
+                "sscc18_mod10_valid": false
+              }
+            ],
+            "hl_id": "2",
+            "level_code": "O",
+            "parent_id": "1",
+            "po_date": "20261201",
+            "po_number": "PO-4491820"
+          }
+        ],
+        "hl_id": "1",
+        "level_code": "S",
+        "parties": [
+          {
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "TARGET DC 0558",
+            "qualifier": "ST"
+          }
+        ],
+        "references": [
+          {
+            "qualifier": "BM",
+            "value": "BOL-778120"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "hl_id": "5",
+            "level_code": "I",
+            "parent_id": "4",
+            "quantity": 24,
+            "uom": "EA",
+            "upc": "012345678905",
+            "vendor_sku": "SKU-4410"
+          }
+        ],
+        "hl_id": "4",
+        "level_code": "P",
+        "orphaned": true,
+        "parent_id": "99",
+        "sscc18": "000012345600000025",
+        "sscc18_mod10_valid": true
+      }
+    ],
+    "orders": [
+      {
+        "pallets": [
+          {
+            "hl_id": "3",
+            "sscc18": "000012345600000019",
+            "sscc18_mod10_valid": false
+          }
+        ],
+        "po_date": "20261201",
+        "po_number": "PO-4491820"
+      }
+    ],
+    "orphaned_nodes": [
+      {
+        "hl_id": "4",
+        "invalid_parent_hl02": "99",
+        "level": "P"
+      }
+    ],
+    "purpose_code": "00",
+    "ship_date": "20261208",
+    "ship_time": "2145",
+    "ship_to": {
+      "id": "0558",
+      "id_qualifier": "92",
+      "name": "TARGET DC 0558",
+      "qualifier": "ST"
+    },
+    "structure_code": "0001"
+  },
+  "delimiters": {
+    "element": "*",
+    "segment": "~",
+    "sub_element": ">"
+  },
+  "errors": [
+    {
+      "ak3_code": "8",
+      "ak4_code": "7",
+      "bad_val": "000012345600000019",
+      "category": "business",
+      "code": "ERR_SSCC18_MOD10",
+      "elem_ref": "87",
+      "element_pos": 2,
+      "message": "Seg #11 (MAN*GM): Invalid GS1 SSCC-18 Mod-10 check digit — expected '8', got '9'",
+      "scope": "set",
+      "segment_id": "MAN",
+      "segment_pos": 11,
+      "severity": "error"
+    },
+    {
+      "ak3_code": "8",
+      "ak4_code": "7",
+      "bad_val": "99",
+      "category": "business",
+      "code": "ERR_HL_ORPHAN_PARENT",
+      "elem_ref": "734",
+      "element_pos": 2,
+      "message": "Seg #12 (HL*4*99*P): Orphaned HL02 parent ID '99' does not exist in prior HL hierarchy",
+      "scope": "set",
+      "segment_id": "HL",
+      "segment_pos": 12,
+      "severity": "error"
+    },
+    {
+      "ak5_code": "4",
+      "bad_val": "21",
+      "category": "syntax",
+      "code": "ERR_SE01_COUNT_MISMATCH",
+      "elem_ref": "96",
+      "element_pos": 1,
+      "message": "Seg #18 (SE01): Declared 21 segments, actual ST..SE count is 18",
+      "scope": "set",
+      "segment_id": "SE",
+      "segment_pos": 18,
+      "severity": "error"
+    }
+  ],
+  "hl_tree_ascii": "[S] HL#1 Shipment | ASN-90412 | SCAC:FEDX | BOL-778120\n└── [O] HL#2 Order | PO-4491820\n     └── [T] HL#3 Tare / Pallet | SSCC-18:000012345600000019 [MOD10 FAIL expected '8' got '9']\n[!] ORPHANED SUBTREE: HL#4 (level P) points to missing parent HL02='99'\n     └── [I] HL#5 Item | UPC:012345678905 | SKU-4410 | 24 EA",
+  "http_status": 200,
+  "ok": false,
+  "parse_time_us": 0,
+  "raw_ast_comparison": {
+    "CTT": {
+      "CTT_01": "5"
+    },
+    "HLLoop": [
+      {
+        "HL": {
+          "HL_01": "1",
+          "HL_02": null,
+          "HL_03": "S"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "2",
+          "HL_02": "1",
+          "HL_03": "O"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "3",
+          "HL_02": "2",
+          "HL_03": "T"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "4",
+          "HL_02": "99",
+          "HL_03": "P"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "5",
+          "HL_02": "4",
+          "HL_03": "I"
+        }
+      }
+    ],
+    "_why_developers_hate_raw_ast_apis": "Generic $0.01 syntax APIs (EdiFabric / node-x12) dump flat HL loops like this—forcing you to reconstruct SOTPI trees, dates, and SSCC-18 check digits yourself:"
+  }
+}

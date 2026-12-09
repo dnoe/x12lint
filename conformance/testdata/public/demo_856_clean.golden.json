@@ -1,0 +1,163 @@
+{
+  "ack_997_raw": "ST*997*0001~                // 997 Functional Acknowledgment\nAK1*SH*842~                 // Functional Group 'SH' Control #842\nAK2*856*0001~               // Transaction Set 856 Control #0001\nAK5*A~                      // Transaction Set ACCEPTED (0 Errors)\nAK9*A*1*1*1~                // Group ACCEPTED (1 Received, 1 Accepted)\nSE*6*0001~                  // Exact 997 Trailer Count (6 segments)",
+  "ack_status": "A",
+  "billable_units": 1,
+  "byte_length": 532,
+  "canonical_json": {
+    "asn_number": "ASN-90412",
+    "bol_number": "BOL-778120",
+    "carrier_scac": "FEDX",
+    "carrier_service": "FEDEX GROUND",
+    "hierarchy_model": "SOTPI_PICK_AND_PACK",
+    "hl_tree": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "hl_id": "5",
+                        "level_code": "I",
+                        "parent_id": "4",
+                        "quantity": 24,
+                        "uom": "EA",
+                        "upc": "012345678905",
+                        "vendor_sku": "SKU-4410"
+                      }
+                    ],
+                    "hl_id": "4",
+                    "level_code": "P",
+                    "parent_id": "3",
+                    "sscc18": "000012345600000025",
+                    "sscc18_mod10_valid": true
+                  }
+                ],
+                "hl_id": "3",
+                "level_code": "T",
+                "parent_id": "2",
+                "sscc18": "000012345600000018",
+                "sscc18_mod10_valid": true
+              }
+            ],
+            "hl_id": "2",
+            "level_code": "O",
+            "parent_id": "1",
+            "po_date": "20261201",
+            "po_number": "PO-4491820"
+          }
+        ],
+        "hl_id": "1",
+        "level_code": "S",
+        "parties": [
+          {
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "TARGET DC 0558",
+            "qualifier": "ST"
+          }
+        ],
+        "references": [
+          {
+            "qualifier": "BM",
+            "value": "BOL-778120"
+          }
+        ]
+      }
+    ],
+    "orders": [
+      {
+        "pallets": [
+          {
+            "cartons": [
+              {
+                "hl_id": "4",
+                "items": [
+                  {
+                    "hl_id": "5",
+                    "quantity": 24,
+                    "uom": "EA",
+                    "upc": "012345678905",
+                    "vendor_sku": "SKU-4410"
+                  }
+                ],
+                "sscc18": "000012345600000025",
+                "sscc18_mod10_valid": true
+              }
+            ],
+            "hl_id": "3",
+            "sscc18": "000012345600000018",
+            "sscc18_mod10_valid": true
+          }
+        ],
+        "po_date": "20261201",
+        "po_number": "PO-4491820"
+      }
+    ],
+    "purpose_code": "00",
+    "ship_date": "20261208",
+    "ship_time": "2145",
+    "ship_to": {
+      "id": "0558",
+      "id_qualifier": "92",
+      "name": "TARGET DC 0558",
+      "qualifier": "ST"
+    },
+    "structure_code": "0001"
+  },
+  "delimiters": {
+    "element": "*",
+    "segment": "~",
+    "sub_element": ">"
+  },
+  "errors": null,
+  "hl_tree_ascii": "[S] HL#1 Shipment | ASN-90412 | SCAC:FEDX | BOL-778120\n└── [O] HL#2 Order | PO-4491820\n     └── [T] HL#3 Tare / Pallet | SSCC-18:000012345600000018 [MOD10 OK]\n          └── [P] HL#4 Pack / Carton | SSCC-18:000012345600000025 [MOD10 OK]\n               └── [I] HL#5 Item | UPC:012345678905 | SKU-4410 | 24 EA",
+  "http_status": 200,
+  "ok": true,
+  "parse_time_us": 0,
+  "raw_ast_comparison": {
+    "CTT": {
+      "CTT_01": "5"
+    },
+    "HLLoop": [
+      {
+        "HL": {
+          "HL_01": "1",
+          "HL_02": null,
+          "HL_03": "S"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "2",
+          "HL_02": "1",
+          "HL_03": "O"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "3",
+          "HL_02": "2",
+          "HL_03": "T"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "4",
+          "HL_02": "3",
+          "HL_03": "P"
+        }
+      },
+      {
+        "HL": {
+          "HL_01": "5",
+          "HL_02": "4",
+          "HL_03": "I"
+        }
+      }
+    ],
+    "_why_developers_hate_raw_ast_apis": "Generic $0.01 syntax APIs (EdiFabric / node-x12) dump flat HL loops like this—forcing you to reconstruct SOTPI trees, dates, and SSCC-18 check digits yourself:"
+  }
+}

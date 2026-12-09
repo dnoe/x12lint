@@ -538,6 +538,60 @@ func validateISA(ic *Interchange) []Issue {
 	return issues
 }
 
+func validateTA1Segment(seg Segment) *Issue {
+	if len(seg.Elements) < 6 {
+		return &Issue{
+			SegmentID: "TA1",
+			Code:      "ERR_TA1_INVALID",
+			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			Message:   fmt.Sprintf("TA1 requires 5 elements (TA101..TA105), got %d", len(seg.Elements)-1),
+		}
+	}
+	ta101 := strings.TrimSpace(seg.Elem(1))
+	ta102 := strings.TrimSpace(seg.Elem(2))
+	ta103 := strings.TrimSpace(seg.Elem(3))
+	ta104 := strings.TrimSpace(seg.Elem(4))
+	ta105 := strings.TrimSpace(seg.Elem(5))
+	if len(ta101) != 9 || !isAllDigits(ta101) {
+		return &Issue{
+			SegmentID: "TA1", ElementPos: 1, BadVal: seg.Elem(1),
+			Code: "ERR_TA1_INVALID", Severity: "error", Category: "syntax", Scope: "interchange",
+			Message: fmt.Sprintf("TA101 interchange control number %q must be 9 digits", seg.Elem(1)),
+		}
+	}
+	if !isValidYYMMDD(ta102) {
+		return &Issue{
+			SegmentID: "TA1", ElementPos: 2, BadVal: seg.Elem(2),
+			Code: "ERR_TA1_INVALID", Severity: "error", Category: "syntax", Scope: "interchange",
+			Message: fmt.Sprintf("TA102 interchange date %q must be valid YYMMDD", seg.Elem(2)),
+		}
+	}
+	if !isValidHHMM(ta103) {
+		return &Issue{
+			SegmentID: "TA1", ElementPos: 3, BadVal: seg.Elem(3),
+			Code: "ERR_TA1_INVALID", Severity: "error", Category: "syntax", Scope: "interchange",
+			Message: fmt.Sprintf("TA103 interchange time %q must be valid HHMM", seg.Elem(3)),
+		}
+	}
+	if ta104 != "A" && ta104 != "E" && ta104 != "R" {
+		return &Issue{
+			SegmentID: "TA1", ElementPos: 4, BadVal: seg.Elem(4),
+			Code: "ERR_TA1_INVALID", Severity: "error", Category: "syntax", Scope: "interchange",
+			Message: fmt.Sprintf("TA104 acknowledgment code %q must be A, E, or R", seg.Elem(4)),
+		}
+	}
+	if len(ta105) != 3 || !isAllDigits(ta105) {
+		return &Issue{
+			SegmentID: "TA1", ElementPos: 5, BadVal: seg.Elem(5),
+			Code: "ERR_TA1_INVALID", Severity: "error", Category: "syntax", Scope: "interchange",
+			Message: fmt.Sprintf("TA105 note code %q must be 3 digits", seg.Elem(5)),
+		}
+	}
+	return nil
+}
+
 // Validate checks envelope trailers, formats, CTT counts, SSCC-18 check digits, and 856 HL DAG invariants.
 func Validate(ic *Interchange) []Issue {
 	return ValidateDetailed(ic).All()
@@ -572,6 +626,11 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 			TA1Code:   "022",
 			Message:   "Unexpected trailing bytes present after IEA trailer",
 		})
+	}
+	for _, seg := range ic.TA1Segments {
+		if iss := validateTA1Segment(seg); iss != nil {
+			rep.InterchangeIssues = append(rep.InterchangeIssues, *iss)
+		}
 	}
 	for _, seg := range ic.StraySegments {
 		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{

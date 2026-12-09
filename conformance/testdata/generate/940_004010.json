@@ -1,0 +1,53 @@
+{
+  "transaction_set": "940",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMEDEPOSITOR",
+    "receiver_qualifier": "ZZ",
+    "receiver_id": "WAREHOUSE3PL",
+    "control_number": "000003007",
+    "group_control": "3007",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "1100",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "order_status_code": "N",
+    "depositor_order_number": "ORD-940100",
+    "po_number": "PO-9901",
+    "payment_method": "PP",
+    "carrier_method": "M",
+    "carrier_scac": "FEDX",
+    "parties": [
+      {
+        "qualifier": "ST",
+        "name": "RETAIL STORE 12",
+        "id_qualifier": "92",
+        "id": "0012",
+        "address1": "500 MAIN ST",
+        "city": "COLUMBUS",
+        "state": "OH",
+        "postal_code": "43215",
+        "country": "US"
+      }
+    ],
+    "dates": [
+      {
+        "qualifier": "10",
+        "date": "20261210"
+      }
+    ],
+    "lines": [
+      {
+        "assign_number": "1",
+        "quantity": 12,
+        "uom": "EA",
+        "upc": "012345678905",
+        "sku": "SKU-4410",
+        "description": "THERMAL BOTTLE 24OZ"
+      }
+    ]
+  }
+}

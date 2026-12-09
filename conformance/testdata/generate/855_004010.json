@@ -1,0 +1,49 @@
+{
+  "transaction_set": "855",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMESUPPLIER",
+    "receiver_qualifier": "01",
+    "receiver_id": "006949550",
+    "control_number": "000003003",
+    "group_control": "3003",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "1000",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "purpose_code": "00",
+    "ack_type": "AC",
+    "po_number": "PO-4491820",
+    "po_date": "20261208",
+    "ack_date": "20261208",
+    "parties": [
+      {
+        "qualifier": "VN",
+        "name": "ACME SUPPLY CO",
+        "id_qualifier": "92",
+        "id": "ACME01"
+      }
+    ],
+    "lines": [
+      {
+        "line_id": "1",
+        "quantity": 24,
+        "uom": "EA",
+        "unit_price": "12.50",
+        "vendor_sku": "SKU-4410",
+        "acks": [
+          {
+            "status_code": "IA",
+            "quantity": 24,
+            "uom": "EA",
+            "date_qualifier": "068",
+            "date": "20261212"
+          }
+        ]
+      }
+    ]
+  }
+}

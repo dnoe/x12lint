@@ -1,0 +1,102 @@
+{
+  "ack_status": "A",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 232,
+      "control_number": "0001",
+      "document": {
+        "asn_number": "ASN-SOIP-1",
+        "carrier_scac": "UPSN",
+        "carrier_service": "UPS GROUND",
+        "hierarchy_model": "SOPI_STANDARD_PACK",
+        "hl_tree": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "hl_id": "4",
+                        "level_code": "P",
+                        "parent_id": "3",
+                        "sscc18": "000012345600000025",
+                        "sscc18_mod10_valid": true
+                      }
+                    ],
+                    "hl_id": "3",
+                    "level_code": "I",
+                    "parent_id": "2",
+                    "quantity": 40,
+                    "uom": "EA",
+                    "upc": "012345678905",
+                    "vendor_sku": "SKU-4410"
+                  }
+                ],
+                "hl_id": "2",
+                "level_code": "O",
+                "parent_id": "1",
+                "po_date": "20261201",
+                "po_number": "PO-8802"
+              }
+            ],
+            "hl_id": "1",
+            "level_code": "S"
+          }
+        ],
+        "orders": [
+          {
+            "items": [
+              {
+                "cartons": [
+                  {
+                    "hl_id": "4",
+                    "sscc18": "000012345600000025",
+                    "sscc18_mod10_valid": true
+                  }
+                ],
+                "hl_id": "3",
+                "quantity": 40,
+                "uom": "EA",
+                "upc": "012345678905",
+                "vendor_sku": "SKU-4410"
+              }
+            ],
+            "po_date": "20261201",
+            "po_number": "PO-8802"
+          }
+        ],
+        "purpose_code": "00",
+        "ship_date": "20261208",
+        "ship_time": "2145",
+        "structure_code": "0001"
+      },
+      "issues": [
+        {
+          "ak3_code": "8",
+          "ak4_code": "7",
+          "bad_val": "P",
+          "category": "business",
+          "code": "WARN_HL_INVERTED_LEVEL",
+          "elem_ref": "735",
+          "element_pos": 3,
+          "message": "Seg #10 (HL*4*3*P): Child level 'P' is not deeper than parent level 'I'",
+          "scope": "set",
+          "segment_id": "HL",
+          "segment_pos": 10,
+          "severity": "warning"
+        }
+      ],
+      "transaction_set": "856",
+      "version": "004010"
+    }
+  ]
+}

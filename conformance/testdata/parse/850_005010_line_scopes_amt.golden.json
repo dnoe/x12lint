@@ -1,0 +1,100 @@
+{
+  "ack_status": "A",
+  "ack_type": "999",
+  "ack_x12": "ISA*00*          *00*          *ZZ*ACMESUPPLIER   *01*006949550      *260101*0000*^*00501*000000777*0*P*:~\nGS*FA*ACMESUPPLIER*006949550*20260101*0000*777*X*005010X231A1~\nST*999*0001*005010X231A1~\nAK1*PO*2002~\nAK2*850*0001~\nIK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\n",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "repetition": "^",
+    "segment": 126,
+    "sub_element": 58
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 448,
+      "control_number": "0001",
+      "document": {
+        "dates": [
+          {
+            "date": "20261220",
+            "qualifier": "002"
+          }
+        ],
+        "lines": [
+          {
+            "basis_code": "PE",
+            "buyer_sku": "BUY-901",
+            "dates": [
+              {
+                "date": "20261222",
+                "qualifier": "002"
+              }
+            ],
+            "description": "CASE PACK COFFEE MUG",
+            "line_id": "1",
+            "parties": [
+              {
+                "id": "1122",
+                "id_qualifier": "92",
+                "name": "STORE 1122",
+                "qualifier": "ST"
+              }
+            ],
+            "quantity": 48,
+            "references": [
+              {
+                "qualifier": "CO",
+                "value": "LINE-REF-1"
+              }
+            ],
+            "schedules": [
+              {
+                "date": "20261222",
+                "date_qualifier": "002",
+                "quantity": 24,
+                "uom": "EA"
+              }
+            ],
+            "unit_price": "10.00",
+            "uom": "EA",
+            "upc": "012345678905",
+            "vendor_sku": "SKU-4410"
+          }
+        ],
+        "order_type_code": "SA",
+        "parties": [
+          {
+            "address1": "200 LOGISTICS PKWY",
+            "address2": "DOCK 4",
+            "city": "INDIANAPOLIS",
+            "contact_name": "JANE BUYER",
+            "country": "US",
+            "email": "edi@example.org",
+            "fax": "3175550199",
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "TARGET DC 0558",
+            "phone": "3175550100",
+            "postal_code": "46231",
+            "qualifier": "ST",
+            "state": "IN"
+          }
+        ],
+        "po_date": "20261208",
+        "po_number": "PO-5591000",
+        "purpose_code": "00",
+        "references": [
+          {
+            "qualifier": "IA",
+            "value": "VEND-77"
+          }
+        ],
+        "total_amount": "480.00"
+      },
+      "transaction_set": "850",
+      "version": "005010"
+    }
+  ]
+}

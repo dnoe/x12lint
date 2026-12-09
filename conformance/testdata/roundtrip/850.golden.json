@@ -1,0 +1,67 @@
+{
+  "ack_status": "A",
+  "ack_type": "997",
+  "ack_x12": "ISA*00*          *00*          *01*006949550      *ZZ*ACMESUPPLIER   *260101*0000*U*00401*000000777*0*P*>~\nGS*FA*006949550*ACMESUPPLIER*20260101*0000*777*X*004010~\nST*997*0001~\nAK1*PO*3001~\nAK2*850*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\n",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 291,
+      "control_number": "0001",
+      "document": {
+        "currency": "USD",
+        "dates": [
+          {
+            "date": "20261215",
+            "qualifier": "002"
+          }
+        ],
+        "fob_method": "PP",
+        "lines": [
+          {
+            "basis_code": "PE",
+            "description": "THERMAL BOTTLE 24OZ",
+            "line_id": "1",
+            "quantity": 24,
+            "unit_price": "12.50",
+            "uom": "EA",
+            "upc": "012345678905",
+            "vendor_sku": "SKU-4410"
+          }
+        ],
+        "order_type_code": "SA",
+        "parties": [
+          {
+            "address1": "100 WAREHOUSE BLVD",
+            "city": "MECHANICSBURG",
+            "country": "US",
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "RETAIL DC 0558",
+            "postal_code": "17050",
+            "qualifier": "ST",
+            "state": "PA"
+          }
+        ],
+        "po_date": "20261208",
+        "po_number": "PO-4491820",
+        "purpose_code": "00",
+        "references": [
+          {
+            "qualifier": "DP",
+            "value": "042"
+          }
+        ],
+        "total_amount": "300.00"
+      },
+      "transaction_set": "850",
+      "version": "004010"
+    }
+  ]
+}

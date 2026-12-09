@@ -1,0 +1,108 @@
+{
+  "ack_status": "A",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 444,
+      "control_number": "0001",
+      "document": {
+        "balanced": true,
+        "carrier_scac": "FEDX",
+        "charges_allowances": [
+          {
+            "amount_cents": 1500,
+            "code": "D240",
+            "description": "FREIGHT",
+            "indicator": "C"
+          },
+          {
+            "amount_cents": 999,
+            "code": "D500",
+            "description": "INFO ONLY",
+            "indicator": "N"
+          },
+          {
+            "amount_cents": 400,
+            "code": "C310",
+            "description": "OFF INVOICE",
+            "indicator": "A",
+            "method_code": "04"
+          }
+        ],
+        "computed_sum_cents": 22280,
+        "dates": [
+          {
+            "date": "20261208",
+            "qualifier": "011"
+          }
+        ],
+        "invoice_date": "20261208",
+        "invoice_number": "INV-88210",
+        "lines": [
+          {
+            "basis_code": "HP",
+            "description": "GASKET PER HUNDRED",
+            "extended_cents": 5000,
+            "line_number": "1",
+            "quantity": 200,
+            "unit_price": "25.00",
+            "uom": "EA",
+            "upc": "012345678905"
+          },
+          {
+            "allowances": [
+              {
+                "amount_cents": 500,
+                "code": "B800",
+                "description": "LINE DISC",
+                "indicator": "A"
+              }
+            ],
+            "extended_cents": 15000,
+            "line_number": "2",
+            "quantity": 10,
+            "unit_price": "15.00",
+            "uom": "EA",
+            "vendor_sku": "SKU-2"
+          }
+        ],
+        "parties": [
+          {
+            "id": "0558",
+            "id_qualifier": "92",
+            "name": "TARGET AP",
+            "qualifier": "BT"
+          }
+        ],
+        "po_date": "20261201",
+        "po_number": "PO-4491820",
+        "references": [
+          {
+            "qualifier": "BM",
+            "value": "BOL-778120"
+          }
+        ],
+        "taxes": [
+          {
+            "amount": "12.80",
+            "amount_cents": 1280,
+            "tax_type_code": "SL"
+          }
+        ],
+        "terms_net_days": 30,
+        "terms_type_code": "01",
+        "total_cents": 22280,
+        "total_decimal": "222.80"
+      },
+      "transaction_set": "810",
+      "version": "004010"
+    }
+  ]
+}

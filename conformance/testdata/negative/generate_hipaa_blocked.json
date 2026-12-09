@@ -1,0 +1,11 @@
+{
+  "transaction_set": "837",
+  "envelope": {
+    "sender_id": "SUBMITTER01",
+    "receiver_id": "PAYER01",
+    "version": "005010",
+    "date": "20261208",
+    "time": "1200"
+  },
+  "document": {}
+}

@@ -366,3 +366,53 @@ func TestRedactExpandedPIIAndKeepAllowlist(t *testing.T) {
 		t.Fatalf("unexpected --keep REF behavior:\n%s", string(kept))
 	}
 }
+
+func TestTA1InterchangeAcknowledgment(t *testing.T) {
+	isa := "ISA*00*          *00*          *ZZ*TARGET         *ZZ*ACME           *261209*1435*U*00401*000000777*0*P*>~\n"
+	gs := "GS*FA*TARGET*ACME*20261209*1435*777*X*004010~\nST*997*0001~\nAK1*PO*400~\nAK2*850*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\n"
+
+	// 1. Valid TA1 before GS
+	validWithGS := isa + "TA1*000001106*261208*1000*R*001~\n" + gs + "IEA*1*000000777~\n"
+	ic, err := Parse([]byte(validWithGS))
+	if err != nil {
+		t.Fatalf("Parse valid TA1+GS failed: %v", err)
+	}
+	if len(ic.TA1Segments) != 1 || len(ic.StraySegments) != 0 {
+		t.Fatalf("expected 1 TA1Segment and 0 StraySegments, got ta1=%d stray=%d", len(ic.TA1Segments), len(ic.StraySegments))
+	}
+	if iss := Validate(ic); HasErrors(iss) {
+		t.Fatalf("unexpected validation errors for valid TA1+GS: %+v", iss)
+	}
+
+	// 2. Valid standalone ISA + TA1 + IEA*0
+	standalone := isa + "TA1*000001106*261208*1000*R*020~\nIEA*0*000000777~\n"
+	icSolo, err := Parse([]byte(standalone))
+	if err != nil {
+		t.Fatalf("Parse standalone TA1 failed: %v", err)
+	}
+	if iss := Validate(icSolo); HasErrors(iss) {
+		t.Fatalf("unexpected validation errors for standalone TA1: %+v", iss)
+	}
+
+	// 3. Malformed TA1
+	badTA1 := isa + "TA1*BAD*261208*1000*R*001~\n" + gs + "IEA*1*000000777~\n"
+	icBad, err := Parse([]byte(badTA1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badIssues := Validate(icBad)
+	if !HasErrors(badIssues) || badIssues[0].Code != "ERR_TA1_INVALID" {
+		t.Fatalf("expected ERR_TA1_INVALID, got %+v", badIssues)
+	}
+
+	// 4. TA1 misplaced inside GS..GE (outside ST..SE) must still be flagged as group stray segment.
+	misplaced := isa + "GS*FA*TARGET*ACME*20261209*1435*777*X*004010~\nTA1*000001106*261208*1000*R*001~\nST*997*0001~\nAK1*PO*400~\nAK2*850*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\n"
+	icMis, err := Parse([]byte(misplaced))
+	if err != nil {
+		t.Fatal(err)
+	}
+	misIssues := Validate(icMis)
+	if !HasErrors(misIssues) {
+		t.Fatalf("expected misplaced TA1 inside GS..GE to fail validation")
+	}
+}

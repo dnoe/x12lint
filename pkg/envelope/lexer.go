@@ -469,6 +469,16 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 			ic.DeclaredIEA01 = seg.Elem(1)
 			ic.DeclaredIEA02 = seg.Elem(2)
 
+		case "TA1":
+			if curSetGrpIdx >= 0 {
+				sm := &groups[curSetGrpIdx].sets[curSetIdx]
+				seg.PosInSet = (i - sm.startIdx) + 1
+			} else if curGrpIdx >= 0 {
+				groups[curGrpIdx].strayIndices = append(groups[curGrpIdx].strayIndices, i)
+			} else {
+				ic.TA1Segments = append(ic.TA1Segments, *seg)
+			}
+
 		default:
 			if curSetGrpIdx >= 0 {
 				sm := &groups[curSetGrpIdx].sets[curSetIdx]

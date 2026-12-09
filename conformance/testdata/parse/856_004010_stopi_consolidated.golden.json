@@ -1,0 +1,118 @@
+{
+  "ack_status": "A",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 272,
+      "control_number": "0001",
+      "document": {
+        "asn_number": "ASN-STOP-1",
+        "carrier_scac": "FXFE",
+        "carrier_service": "FEDEX FREIGHT",
+        "hierarchy_model": "SOTPI_PICK_AND_PACK",
+        "hl_tree": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "children": [
+                          {
+                            "hl_id": "5",
+                            "level_code": "I",
+                            "parent_id": "4",
+                            "quantity": 30,
+                            "uom": "EA",
+                            "upc": "012345678905",
+                            "vendor_sku": "SKU-4410"
+                          }
+                        ],
+                        "hl_id": "4",
+                        "level_code": "P",
+                        "parent_id": "3",
+                        "sscc18": "000012345600000025",
+                        "sscc18_mod10_valid": true
+                      }
+                    ],
+                    "hl_id": "3",
+                    "level_code": "O",
+                    "parent_id": "2",
+                    "po_date": "20261201",
+                    "po_number": "PO-8801"
+                  }
+                ],
+                "hl_id": "2",
+                "level_code": "T",
+                "parent_id": "1",
+                "sscc18": "000012345600000018",
+                "sscc18_mod10_valid": true
+              }
+            ],
+            "hl_id": "1",
+            "level_code": "S"
+          }
+        ],
+        "orders": [
+          {
+            "pallets": [
+              {
+                "cartons": [
+                  {
+                    "hl_id": "4",
+                    "items": [
+                      {
+                        "hl_id": "5",
+                        "quantity": 30,
+                        "uom": "EA",
+                        "upc": "012345678905",
+                        "vendor_sku": "SKU-4410"
+                      }
+                    ],
+                    "sscc18": "000012345600000025",
+                    "sscc18_mod10_valid": true
+                  }
+                ],
+                "hl_id": "2",
+                "sscc18": "000012345600000018",
+                "sscc18_mod10_valid": true
+              }
+            ],
+            "po_date": "20261201",
+            "po_number": "PO-8801"
+          }
+        ],
+        "purpose_code": "00",
+        "ship_date": "20261208",
+        "ship_time": "2145",
+        "structure_code": "0001"
+      },
+      "issues": [
+        {
+          "ak3_code": "8",
+          "ak4_code": "7",
+          "bad_val": "O",
+          "category": "business",
+          "code": "WARN_HL_INVERTED_LEVEL",
+          "elem_ref": "735",
+          "element_pos": 3,
+          "message": "Seg #7 (HL*3*2*O): Child level 'O' is not deeper than parent level 'T'",
+          "scope": "set",
+          "segment_id": "HL",
+          "segment_pos": 7,
+          "severity": "warning"
+        }
+      ],
+      "transaction_set": "856",
+      "version": "004010"
+    }
+  ]
+}

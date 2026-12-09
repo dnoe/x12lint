@@ -1,0 +1,43 @@
+{
+  "transaction_set": "856",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMESUPPLIER",
+    "receiver_qualifier": "01",
+    "receiver_id": "006949550",
+    "control_number": "000003005",
+    "group_control": "3005",
+    "set_control": "0001",
+    "version": "004010",
+    "date": "20261208",
+    "time": "2145",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "purpose_code": "00",
+    "asn_number": "ASN-90413",
+    "ship_date": "20261208",
+    "ship_time": "2145",
+    "structure_code": "0004",
+    "carrier_scac": "UPSN",
+    "carrier_service": "UPS GROUND",
+    "orders": [
+      {
+        "po_number": "PO-4491821",
+        "cartons": [
+          {
+            "sscc18": "000012345600000025",
+            "items": [
+              {
+                "upc": "012345678905",
+                "vendor_sku": "SKU-4410",
+                "quantity": 12,
+                "uom": "CA"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

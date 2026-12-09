@@ -99,6 +99,7 @@ type Interchange struct {
 	ISA             []string // ISA[0]=="ISA", ISA[1]..ISA[16]
 	Groups          []FunctionalGroup
 	RawSegments     []Segment
+	TA1Segments     []Segment
 	StraySegments   []Segment
 	HasIEA          bool
 	HasTrailingISA  bool

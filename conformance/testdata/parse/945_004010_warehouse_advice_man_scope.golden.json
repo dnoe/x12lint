@@ -1,0 +1,75 @@
+{
+  "ack_status": "A",
+  "billable_units": 1,
+  "delimiters": {
+    "element": 42,
+    "segment": 126,
+    "sub_element": 62
+  },
+  "ok": true,
+  "request_id": "req_<normalized>",
+  "transaction_sets": [
+    {
+      "byte_length": 289,
+      "control_number": "0001",
+      "document": {
+        "agent_shipment_id": "AGT-1",
+        "carrier_method": "M",
+        "carrier_scac": "FEDX",
+        "dates": [
+          {
+            "date": "20261208",
+            "qualifier": "11"
+          }
+        ],
+        "depositor_order_number": "ORD-940100",
+        "lines": [
+          {
+            "assign_number": "1",
+            "ordered_qty": 10,
+            "shipped_qty": 10,
+            "sku": "SKU-4410",
+            "status_code": "CC",
+            "tracking_or_sscc": "000012345600000018",
+            "tracking_qualifier": "GM",
+            "uom": "EA",
+            "upc": "012345678905",
+            "variance_qty": 0
+          },
+          {
+            "assign_number": "2",
+            "ordered_qty": 5,
+            "shipped_qty": 4,
+            "sku": "SKU-4420",
+            "status_code": "CC",
+            "uom": "EA",
+            "upc": "098765432109",
+            "variance_qty": -1
+          }
+        ],
+        "parties": [
+          {
+            "id": "WH01",
+            "id_qualifier": "92",
+            "name": "MIDWEST 3PL",
+            "qualifier": "SF"
+          }
+        ],
+        "po_number": "PO-9901",
+        "references": [
+          {
+            "qualifier": "CN",
+            "value": "1Z999AA10123456784"
+          }
+        ],
+        "reporting_code": "F",
+        "ship_date": "20261208",
+        "shipment_id": "SHP-5501",
+        "total_shipped_units": 14,
+        "tracking_number": "1Z999AA10123456784"
+      },
+      "transaction_set": "945",
+      "version": "004010"
+    }
+  ]
+}

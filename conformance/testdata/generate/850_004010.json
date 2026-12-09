@@ -1,0 +1,63 @@
+{
+  "transaction_set": "850",
+  "envelope": {
+    "sender_qualifier": "ZZ",
+    "sender_id": "ACMESUPPLIER",
+    "receiver_qualifier": "01",
+    "receiver_id": "006949550",
+    "control_number": "000003001",
+    "group_control": "3001",
+    "set_control": "0001",
+    "version": "004010",
+    "usage_indicator": "P",
+    "date": "20261208",
+    "time": "0915",
+    "line_ending": "~\n"
+  },
+  "document": {
+    "purpose_code": "00",
+    "order_type_code": "SA",
+    "po_number": "PO-4491820",
+    "po_date": "20261208",
+    "currency": "USD",
+    "fob_method": "PP",
+    "references": [
+      {
+        "qualifier": "DP",
+        "value": "042"
+      }
+    ],
+    "dates": [
+      {
+        "qualifier": "002",
+        "date": "20261215"
+      }
+    ],
+    "parties": [
+      {
+        "qualifier": "ST",
+        "name": "RETAIL DC 0558",
+        "id_qualifier": "92",
+        "id": "0558",
+        "address1": "100 WAREHOUSE BLVD",
+        "city": "MECHANICSBURG",
+        "state": "PA",
+        "postal_code": "17050",
+        "country": "US"
+      }
+    ],
+    "lines": [
+      {
+        "line_id": "1",
+        "quantity": 24,
+        "uom": "EA",
+        "unit_price": "12.50",
+        "basis_code": "PE",
+        "upc": "012345678905",
+        "vendor_sku": "SKU-4410",
+        "description": "THERMAL BOTTLE 24OZ"
+      }
+    ],
+    "total_amount": "300.00"
+  }
+}

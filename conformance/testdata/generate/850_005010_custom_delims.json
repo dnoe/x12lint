@@ -1,0 +1,35 @@
+{
+  "transaction_set": "850",
+  "envelope": {
+    "sender_qualifier": "01",
+    "sender_id": "006949550",
+    "receiver_qualifier": "ZZ",
+    "receiver_id": "ACMESUPPLIER",
+    "control_number": "000003002",
+    "group_control": "3002",
+    "set_control": "0001",
+    "version": "005010",
+    "usage_indicator": "P",
+    "element_sep": "|",
+    "component_sep": ":",
+    "segment_term": "~",
+    "line_ending": "~\r\n",
+    "date": "20261208",
+    "time": "0930"
+  },
+  "document": {
+    "purpose_code": "00",
+    "order_type_code": "NE",
+    "po_number": "PO-5010-PIPE",
+    "po_date": "20261208",
+    "lines": [
+      {
+        "line_id": "1",
+        "quantity": 10,
+        "uom": "CA",
+        "unit_price": "45.00",
+        "vendor_sku": "SKU-PIPE-1"
+      }
+    ]
+  }
+}
