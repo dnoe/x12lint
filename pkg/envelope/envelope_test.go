@@ -2,6 +2,8 @@ package envelope
 
 import (
 	"bytes"
+	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -189,7 +191,10 @@ func FuzzEnvelope(f *testing.F) {
 	f.Add([]byte(""))
 	f.Add([]byte("\xEF\xBB\xBFISA*00* *00* *ZZ*A*ZZ*B*261208*1200*U*00401*000000001*0*P*>~GS*PO*A*B*20261208*1200*1*X*004010~ST*850*0001~SE*2*0001~GE*1*1~IEA*1*000000001~"))
 
-	f.Fuzz(func(t *testing.T, data []byte) {
+		f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64*1024 {
+			return
+		}
 		ic, err := Parse(data)
 		if err == nil && ic != nil {
 			_ = Validate(ic)
@@ -205,4 +210,159 @@ func FuzzEnvelope(f *testing.F) {
 		_, _ = Format(data, true)
 		_, _ = Redact(data)
 	})
+}
+
+func TestLexerBoundsAndLowMemoryOnPathologicalPayloads(t *testing.T) {
+	isaPrefix := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*>~GS*PO*ACME*TARGET*20261208*1200*1*X*004010~ST*850*0001~"
+
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{"10MiB_tiny_segments", append([]byte(isaPrefix), bytes.Repeat([]byte("A~"), (10<<20)/2-200)...)},
+		{"10MiB_many_elements", append([]byte(isaPrefix), bytes.Repeat([]byte("*"), (10<<20)-200)...)},
+		{"100KB_single_element", append([]byte(isaPrefix+"REF*ZZ*"), append(bytes.Repeat([]byte("X"), 100*1024), []byte("~SE*4*0001~GE*1*1~IEA*1*000000777~")...)...)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.GC()
+			var m0, m1 runtime.MemStats
+			runtime.ReadMemStats(&m0)
+			_, err := Parse(tc.body)
+			runtime.ReadMemStats(&m1)
+			if !errors.Is(err, ErrLimitsExceeded) {
+				t.Fatalf("expected ErrLimitsExceeded, got %v", err)
+			}
+			allocMiB := (m1.TotalAlloc - m0.TotalAlloc) >> 20
+			if allocMiB >= 64 {
+				t.Fatalf("pathological payload allocated %d MiB (want < 64 MiB)", allocMiB)
+			}
+		})
+	}
+}
+
+func TestDelimiterCollisionsAndAlphanumericRejected(t *testing.T) {
+	badHeaders := []string{
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*~~GS*PO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*AAG*PO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P***GS*PO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000777*0*P*^~GS*PO~",
+	}
+	for _, hdr := range badHeaders {
+		if _, _, err := ExtractDelimiters([]byte(hdr)); !errors.Is(err, ErrInvalidDelimiter) {
+			t.Fatalf("expected ErrInvalidDelimiter for %q, got %v", hdr[:107], err)
+		}
+	}
+}
+
+func TestParseAllMultiInterchangeAndDetailedValidation(t *testing.T) {
+	isa := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*>~"
+	setGood := "ST*850*0001~BEG*00*NE*PO-1**20261208~PO1*1*1*EA*1.00~CTT*1~SE*5*0001~"
+	setBadSE := "ST*850*0002~BEG*00*NE*PO-2**20261208~PO1*1*1*EA*1.00~CTT*1~SE*9*0002~"
+	ic1 := isa + "GS*PO*ACME*TARGET*20261208*1200*1*X*004010~" + setGood + setBadSE + "GE*2*1~IEA*1*000000777~"
+	ic2 := strings.Replace(isa+ "GS*PO*ACME*TARGET*20261208*1200*1*X*004010~"+setGood+"GE*1*1~IEA*1*000000777~", "000000777", "000000888", 2)
+
+	// Single Parse rejects merging second interchange into first
+	single, err := Parse([]byte(ic1 + ic2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := ValidateDetailed(single)
+	if len(rep.InterchangeIssues) == 0 || rep.InterchangeIssues[0].Code != "ERR_MULTIPLE_INTERCHANGES" {
+		t.Fatalf("expected ERR_MULTIPLE_INTERCHANGES, got %+v", rep.InterchangeIssues)
+	}
+	// Set 0 has no errors; set 1 has SE01 mismatch with AK5Code=4
+	if len(rep.SetIssues[0][0]) != 0 {
+		t.Fatalf("expected set 0 clean, got %+v", rep.SetIssues[0][0])
+	}
+	if len(rep.SetIssues[0][1]) != 1 || rep.SetIssues[0][1][0].Code != "ERR_SE01_COUNT_MISMATCH" || rep.SetIssues[0][1][0].AK5Code != "4" {
+		t.Fatalf("expected set 1 AK5Code=4 SE01 mismatch, got %+v", rep.SetIssues[0][1])
+	}
+
+	// ParseAll parses both independently without errors on ic2
+	all, err := ParseAll([]byte(ic1 + ic2))
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ParseAll failed: len=%d err=%v", len(all), err)
+	}
+	if HasErrors(Validate(all[1])) {
+		t.Fatalf("expected second interchange valid, got %+v", Validate(all[1]))
+	}
+
+	// Envelope gaps: ISA bad date/control, GS01/ST01 mismatch, duplicate ST02, stray segment, bad seg ID
+	badEnv := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *999999*2599*U*00401*BADCTRL*9*Z*>~" +
+		"STRAY*OUT~GS*SH*ACME*TARGET*20261208*1200*1*X*004010~" +
+		"ST*850*0001~ BEG*00*NE*PO-1**20261208~SE*3*0001~" +
+		"ST*850*0001~BEG*00*NE*PO-2**20261208~SE*3*0001~GE*2*1~IEA*1*BADCTRL~"
+	badIC, err := Parse([]byte(badEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	badAll := Validate(badIC)
+	wantCodes := map[string]bool{
+		"ERR_ISA09_INVALID_DATE": false,
+		"ERR_ISA10_INVALID_TIME": false,
+		"ERR_ISA13_FORMAT":       false,
+		"ERR_ISA14_INVALID":      false,
+		"ERR_ISA15_INVALID":      false,
+		"ERR_STRAY_SEGMENT":      false,
+		"ERR_GS01_ST01_MISMATCH": false,
+		"ERR_DUPLICATE_ST02":     false,
+	}
+	hasBadSeg := false
+	for _, iss := range badAll {
+		if _, ok := wantCodes[iss.Code]; ok {
+			wantCodes[iss.Code] = true
+		}
+		if iss.Code == "ERR_INVALID_SEGMENT_ID" {
+			hasBadSeg = true
+		}
+	}
+	for k, v := range wantCodes {
+		if !v {
+			t.Fatalf("missing expected issue %s in %+v", k, badAll)
+		}
+	}
+	if !hasBadSeg {
+		t.Fatalf("expected ERR_INVALID_SEGMENT_ID for ' BEG', got %+v", badAll)
+	}
+}
+
+func TestRedactExpandedPIIAndKeepAllowlist(t *testing.T) {
+	raw940 := "ISA*00*          *00*          *12*8005551212     *ZZ*TARGETSECRET   *261208*1200*U*00401*000000777*0*P*>~" +
+		"GS*OW*8005551212*TARGETSECRET*20261208*1200*1*X*004010~" +
+		"ST*940*0001~W05*N*ORD-1*PO-1~" +
+		"N1*ST*JANE DOE*92*0558~N3*12 ELM ST~N4*PITTSBURGH*PA*15213~" +
+		"G61*IC*JANE DOE*TE*4125551234~" +
+		"N9*CN*1Z999AA10123456784~REF*BM*BOL998877~L11*PRO5566*CN~" +
+		"W66*CC*M********UPSN~LX*1~W01*1*EA*012345678905*VN*SKU-1~" +
+		"G69*PRIVATE WIDGET DESC~NTE*DEL*Call Jane at 412-555-1234~" +
+		"W76*1~SE*16*0001~GE*1*1~IEA*1*000000777~"
+
+	red, err := Redact([]byte(raw940))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(red) != len(raw940) {
+		t.Fatalf("byte length changed: want %d got %d", len(raw940), len(red))
+	}
+	out := string(red)
+	for _, secret := range []string{"8005551212", "TARGETSECRET", "JANE DOE", "4125551234", "412-555-1234", "1Z999AA10123456784", "BOL998877", "PRO5566", "PRIVATE WIDGET DESC"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("redacted 940 leaked %q:\n%s", secret, out)
+		}
+	}
+	ic, err := Parse(red)
+	if err != nil || HasErrors(Validate(ic)) {
+		t.Fatalf("redacted output failed validation: err=%v issues=%+v", err, Validate(ic))
+	}
+
+	// Keep REF allowlist
+	kept, err := RedactWithOptions([]byte(raw940), RedactOptions{KeepSegments: map[string]bool{"REF": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kept), "BOL998877") || strings.Contains(string(kept), "JANE DOE") {
+		t.Fatalf("unexpected --keep REF behavior:\n%s", string(kept))
+	}
 }

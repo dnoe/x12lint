@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	version = "0.1.0"
+	version = "0.2.0"
 	commit  = "dev"
 )
 
@@ -70,7 +70,7 @@ Usage:
   x12lint check [--json] [file]           Verify ISA framing, trailers, CTT counts, HL DAG & SSCC-18 Mod-10
   x12lint fmt [--single-line] [-o out]    Format X12 segments (one per line or single-line stream)
   x12lint tree [file]                     Render ASCII 856 HL hierarchy tree & flag orphaned nodes
-  x12lint redact [-o out] [file]          Scrub N1/N3/N4/PER PII and PO1/IT1/TDS/SAC prices
+  x12lint redact [--keep A,B] [-o out]   Scrub PII, contacts, IDs, free text & prices (keep allowlist)
   x12lint parse --api [--ack 997|999]     Translate via api.x12hook.dev ($X12HOOK_API_KEY)
   x12lint generate --api [file.json]      Generate raw X12 from canonical JSON via api.x12hook.dev
   x12lint mcp                             Run JSON-RPC 2.0 Model Context Protocol stdio server
@@ -129,7 +129,7 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
-	ic, err := envelope.Parse(raw)
+	ics, err := envelope.ParseAll(raw)
 	if err != nil {
 		if *jsonOut {
 			_ = json.NewEncoder(stdout).Encode(map[string]any{
@@ -141,18 +141,26 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	issues := envelope.Validate(ic)
+	var issues []envelope.Issue
+	totalGroups := 0
+	totalBytes := 0
+	for _, ic := range ics {
+		issues = append(issues, envelope.Validate(ic)...)
+		totalGroups += len(ic.Groups)
+		totalBytes += ic.ByteLen
+	}
 	hasErr := envelope.HasErrors(issues)
 	if *jsonOut {
 		_ = json.NewEncoder(stdout).Encode(map[string]any{
-			"ok":         !hasErr,
-			"delimiters": ic.Delimiters,
-			"groups":     len(ic.Groups),
-			"issues":     issues,
+			"ok":           !hasErr,
+			"delimiters":   ics[0].Delimiters,
+			"interchanges": len(ics),
+			"groups":       totalGroups,
+			"issues":       issues,
 		})
 	} else {
-		fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q groups=%d bytes=%d\n",
-			ic.Delimiters.ElementStr, ic.Delimiters.CompStr, ic.Delimiters.SegStr, len(ic.Groups), ic.ByteLen)
+		fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d bytes=%d\n",
+			ics[0].Delimiters.ElementStr, ics[0].Delimiters.CompStr, ics[0].Delimiters.SegStr, len(ics), totalGroups, totalBytes)
 		if len(issues) == 0 {
 			fmt.Fprintln(stdout, "OK: all envelope, trailer, CTT, HL, and SSCC-18 checks passed")
 		} else {
@@ -204,10 +212,26 @@ func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func parseKeepList(list []string) map[string]bool {
+	if len(list) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(list))
+	for _, s := range list {
+		for _, part := range strings.Split(s, ",") {
+			if p := strings.ToUpper(strings.TrimSpace(part)); p != "" {
+				m[p] = true
+			}
+		}
+	}
+	return m
+}
+
 func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	outPath := fs.String("o", "", "output file path")
+	keep := fs.String("keep", "", "comma-separated segment IDs to preserve unredacted")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -216,7 +240,9 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
-	redacted, err := envelope.Redact(raw)
+	redacted, err := envelope.RedactWithOptions(raw, envelope.RedactOptions{
+		KeepSegments: parseKeepList([]string{*keep}),
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "redact error: %v\n", err)
 		return 1
@@ -441,11 +467,12 @@ func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 					},
 					{
 						"name":        "x12_redact_fixture",
-						"description": "Offline PII and price scrubber for X12 fixtures (N1/N2/N3/N4/PER and PO104/IT104/TDS/SAC05) preserving exact byte offsets and trailer counts.",
+						"description": "Offline PII, partner ID, contact, free-text, and price scrubber preserving exact byte offsets and trailer counts.",
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"x12": map[string]any{"type": "string", "description": "Raw X12 payload"},
+								"x12":  map[string]any{"type": "string", "description": "Raw X12 payload"},
+								"keep": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional segment IDs to leave unredacted"},
 							},
 							"required": []string{"x12"},
 						},
@@ -531,12 +558,15 @@ func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) 
 
 	case "x12_redact_fixture":
 		var args struct {
-			X12 string `json:"x12"`
+			X12  string   `json:"x12"`
+			Keep []string `json:"keep"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return mcpTextResult("invalid arguments: "+err.Error(), true)
 		}
-		redacted, err := envelope.Redact([]byte(args.X12))
+		redacted, err := envelope.RedactWithOptions([]byte(args.X12), envelope.RedactOptions{
+			KeepSegments: parseKeepList(args.Keep),
+		})
 		if err != nil {
 			return mcpTextResult("redact error: "+err.Error(), true)
 		}

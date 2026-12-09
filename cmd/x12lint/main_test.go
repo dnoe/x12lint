@@ -67,6 +67,11 @@ func TestCLICheckTreeFmtRedact(t *testing.T) {
 	if code := run([]string{"redact", "-o", redactedPath, validPath}, strings.NewReader(""), &out, &errBuf, nil); code != 0 {
 		t.Fatalf("redact failed: code=%d", code)
 	}
+	// Redact with --keep preserves MAN
+	out.Reset()
+	if code := run([]string{"redact", "--keep", "ISA,GS", validPath}, strings.NewReader(""), &out, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "ACMESUPPLIER") {
+		t.Fatalf("redact --keep failed: code=%d out=%s", code, out.String())
+	}
 }
 
 func TestCLIParseAPICodes(t *testing.T) {

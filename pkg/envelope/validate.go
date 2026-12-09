@@ -106,6 +106,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 				AK4Code:    "1",
 				Code:       "ERR_HL_MISSING_ID",
 				Severity:   "error",
+				Category:   "syntax",
 				Message:    fmt.Sprintf("Seg #%d (HL): Mandatory HL01 hierarchical ID missing", seg.PosInSet),
 			})
 			continue
@@ -122,6 +123,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 				BadVal:     hlID,
 				Code:       "ERR_HL_NON_SEQUENTIAL",
 				Severity:   "error",
+				Category:   "business",
 				Message:    fmt.Sprintf("Seg #%d (HL): Expected sequential HL01 '%d', got '%s'", seg.PosInSet, expectedSeq, hlID),
 			})
 		}
@@ -138,6 +140,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 				BadVal:     hlID,
 				Code:       "ERR_HL_DUPLICATE_ID",
 				Severity:   "error",
+				Category:   "business",
 				Message:    fmt.Sprintf("Seg #%d (HL): Duplicate HL01 ID '%s'", seg.PosInSet, hlID),
 			})
 		} else {
@@ -162,6 +165,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 				BadVal:     parentID,
 				Code:       "ERR_HL_CYCLE",
 				Severity:   "error",
+				Category:   "business",
 				Message:    fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Self-referential HL02 parent cycle", seg.PosInSet, hlID, parentID, levelCode),
 			})
 			continue
@@ -177,10 +181,11 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 				ElementPos: 2,
 				ElemRef:    "734",
 				AK3Code:    "8",
-				AK4Code:    "6",
+				AK4Code:    "7",
 				BadVal:     parentID,
 				Code:       "ERR_HL_ORPHAN_PARENT",
 				Severity:   "error",
+				Category:   "business",
 				Message:    fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Orphaned HL02 parent ID '%s' does not exist in prior HL hierarchy", seg.PosInSet, hlID, parentID, levelCode, parentID),
 			})
 			continue
@@ -200,6 +205,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 					BadVal:     levelCode,
 					Code:       "WARN_HL_INVERTED_LEVEL",
 					Severity:   "warning",
+					Category:   "business",
 					Message:    fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Child level '%s' is not deeper than parent level '%s'", seg.PosInSet, hlID, parentID, levelCode, levelCode, parent.LevelCode),
 				})
 			}
@@ -322,104 +328,478 @@ func summarizeHLNode(ts *TransactionSet, n *HLNode) string {
 	return strings.Join(parts, " | ")
 }
 
-// Validate checks envelope trailers (ISA/IEA, GS/GE, ST/SE), CTT counts,
-// GS1 SSCC-18 Mod-10 check digits, and 856 HL DAG invariants.
-func Validate(ic *Interchange) []Issue {
-	if ic == nil {
-		return nil
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidYYMMDD(s string) bool {
+	if len(s) != 6 || !isAllDigits(s) {
+		return false
+	}
+	mm := int(s[2]-'0')*10 + int(s[3]-'0')
+	dd := int(s[4]-'0')*10 + int(s[5]-'0')
+	return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31
+}
+
+func isValidHHMM(s string) bool {
+	if len(s) != 4 || !isAllDigits(s) {
+		return false
+	}
+	hh := int(s[0]-'0')*10 + int(s[1]-'0')
+	mm := int(s[2]-'0')*10 + int(s[3]-'0')
+	return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+}
+
+func isValidSegmentID(id string) bool {
+	if len(id) < 2 || len(id) > 3 {
+		return false
+	}
+	if id[0] < 'A' || id[0] > 'Z' {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func expectedGS01ForST01(st01 string) string {
+	switch st01 {
+	case "850":
+		return "PO"
+	case "855":
+		return "PR"
+	case "856":
+		return "SH"
+	case "810":
+		return "IN"
+	case "940":
+		return "OW"
+	case "945":
+		return "SW"
+	case "204":
+		return "SM"
+	case "214":
+		return "QM"
+	case "997", "999":
+		return "FA"
+	case "846":
+		return "IB"
+	case "210":
+		return "IM"
+	default:
+		return ""
+	}
+}
+
+func validateISA(ic *Interchange) []Issue {
 	var issues []Issue
+	if len(ic.ISA) < 17 {
+		issues = append(issues, Issue{
+			SegmentID: "ISA",
+			Code:      "ERR_ISA_ELEMENT_COUNT",
+			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			TA1Code:   "022",
+			Message:   fmt.Sprintf("ISA header requires 16 elements, got %d", len(ic.ISA)-1),
+		})
+		return issues
+	}
+
+	isa01 := ic.ISA[1]
+	if isa01 != "00" && isa01 != "03" {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 1,
+			BadVal:     isa01,
+			Code:       "ERR_ISA01_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "002",
+			Message:    fmt.Sprintf("ISA01 authorization qualifier %q must be '00' or '03'", isa01),
+		})
+	}
+	isa03 := ic.ISA[3]
+	if len(isa03) != 2 || !isAllDigits(isa03) {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 3,
+			BadVal:     isa03,
+			Code:       "ERR_ISA03_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "003",
+			Message:    fmt.Sprintf("ISA03 security qualifier %q must be 2 digits", isa03),
+		})
+	}
+	for _, spec := range []struct {
+		pos   int
+		width int
+		name  string
+	}{
+		{2, 10, "ISA02"},
+		{4, 10, "ISA04"},
+		{6, 15, "ISA06"},
+		{8, 15, "ISA08"},
+	} {
+		if len(ic.ISA[spec.pos]) != spec.width {
+			issues = append(issues, Issue{
+				SegmentID:  "ISA",
+				ElementPos: spec.pos,
+				BadVal:     ic.ISA[spec.pos],
+				Code:       "WARN_ISA_FIELD_WIDTH",
+				Severity:   "warning",
+				Category:   "syntax",
+				Scope:      "interchange",
+				Message:    fmt.Sprintf("%s fixed width should be %d bytes, got %d", spec.name, spec.width, len(ic.ISA[spec.pos])),
+			})
+		}
+	}
+	if !isValidYYMMDD(ic.ISA[9]) {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 9,
+			BadVal:     ic.ISA[9],
+			Code:       "ERR_ISA09_INVALID_DATE",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "011",
+			Message:    fmt.Sprintf("ISA09 date %q must be valid YYMMDD", ic.ISA[9]),
+		})
+	}
+	if !isValidHHMM(ic.ISA[10]) {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 10,
+			BadVal:     ic.ISA[10],
+			Code:       "ERR_ISA10_INVALID_TIME",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "012",
+			Message:    fmt.Sprintf("ISA10 time %q must be valid HHMM", ic.ISA[10]),
+		})
+	}
+	isa13 := strings.TrimSpace(ic.ISA[13])
+	if len(isa13) != 9 || !isAllDigits(isa13) {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 13,
+			BadVal:     ic.ISA[13],
+			Code:       "ERR_ISA13_FORMAT",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "018",
+			Message:    fmt.Sprintf("ISA13 interchange control number %q must be 9 digits", ic.ISA[13]),
+		})
+	}
+	if ic.ISA[14] != "0" && ic.ISA[14] != "1" {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 14,
+			BadVal:     ic.ISA[14],
+			Code:       "ERR_ISA14_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "019",
+			Message:    fmt.Sprintf("ISA14 acknowledgment requested %q must be '0' or '1'", ic.ISA[14]),
+		})
+	}
+	if ic.ISA[15] != "P" && ic.ISA[15] != "T" && ic.ISA[15] != "I" {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 15,
+			BadVal:     ic.ISA[15],
+			Code:       "ERR_ISA15_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "020",
+			Message:    fmt.Sprintf("ISA15 usage indicator %q must be 'P', 'T', or 'I'", ic.ISA[15]),
+		})
+	}
+	return issues
+}
+
+// Validate checks envelope trailers, formats, CTT counts, SSCC-18 check digits, and 856 HL DAG invariants.
+func Validate(ic *Interchange) []Issue {
+	return ValidateDetailed(ic).All()
+}
+
+// ValidateDetailed returns interchange, group, and per-set issues separated by scope.
+func ValidateDetailed(ic *Interchange) ValidationReport {
+	var rep ValidationReport
+	if ic == nil {
+		return rep
+	}
+
+	rep.InterchangeIssues = append(rep.InterchangeIssues, validateISA(ic)...)
+
+	if ic.HasTrailingISA {
+		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
+			SegmentID: "ISA",
+			Code:      "ERR_MULTIPLE_INTERCHANGES",
+			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			Message:   "Multiple ISA..IEA interchanges detected in single-interchange parse",
+		})
+	}
+	if ic.HasTrailingData {
+		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
+			SegmentID: "IEA",
+			Code:      "ERR_TRAILING_DATA_AFTER_IEA",
+			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			TA1Code:   "022",
+			Message:   "Unexpected trailing bytes present after IEA trailer",
+		})
+	}
+	for _, seg := range ic.StraySegments {
+		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
+			SegmentID: seg.ID,
+			Code:      "ERR_STRAY_SEGMENT",
+			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			Message:   fmt.Sprintf("Unexpected segment %q outside functional group / transaction set", seg.ID),
+		})
+	}
 
 	isa13 := ""
 	if len(ic.ISA) > 13 {
 		isa13 = strings.TrimSpace(ic.ISA[13])
 	}
 	if !ic.HasIEA {
-		issues = append(issues, Issue{
+		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 			SegmentID: "IEA",
 			Code:      "ERR_MISSING_IEA",
 			Severity:  "error",
+			Category:  "syntax",
+			Scope:     "interchange",
+			TA1Code:   "022",
 			Message:   "Missing IEA interchange trailer segment",
 		})
 	} else {
 		if n, err := strconv.Atoi(strings.TrimSpace(ic.DeclaredIEA01)); err != nil || n != len(ic.Groups) {
-			issues = append(issues, Issue{
+			rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 				SegmentID:  "IEA",
 				ElementPos: 1,
 				BadVal:     ic.DeclaredIEA01,
 				Code:       "ERR_IEA01_COUNT_MISMATCH",
 				Severity:   "error",
+				Category:   "syntax",
+				Scope:      "interchange",
+				TA1Code:    "021",
 				Message:    fmt.Sprintf("IEA01 declares %q functional groups, actual count is %d", ic.DeclaredIEA01, len(ic.Groups)),
 			})
 		}
 		if strings.TrimSpace(ic.DeclaredIEA02) != isa13 {
-			issues = append(issues, Issue{
+			rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 				SegmentID:  "IEA",
 				ElementPos: 2,
 				BadVal:     ic.DeclaredIEA02,
 				Code:       "ERR_IEA02_CONTROL_MISMATCH",
 				Severity:   "error",
+				Category:   "syntax",
+				Scope:      "interchange",
+				TA1Code:    "001",
 				Message:    fmt.Sprintf("IEA02 control number %q does not match ISA13 %q", ic.DeclaredIEA02, isa13),
 			})
 		}
 	}
 
-	for _, grp := range ic.Groups {
+	rep.GroupIssues = make([][]Issue, len(ic.Groups))
+	rep.SetIssues = make([][][]Issue, len(ic.Groups))
+	seenGS06 := make(map[string]bool, len(ic.Groups))
+
+	for gIdx := range ic.Groups {
+		grp := &ic.Groups[gIdx]
+		var gIssues []Issue
+
 		if !grp.HasGS {
-			issues = append(issues, Issue{
+			gIssues = append(gIssues, Issue{
 				SegmentID: "GS",
 				Code:      "ERR_ST_OUTSIDE_GS",
 				Severity:  "error",
+				Category:  "syntax",
+				Scope:     "group",
+				GroupIdx:  gIdx,
+				AK9Code:   "2",
 				Message:   "Transaction set encountered outside GS..GE functional group",
 			})
-		} else if !grp.HasGE {
-			issues = append(issues, Issue{
-				SegmentID: "GE",
-				Code:      "ERR_MISSING_GE",
-				Severity:  "error",
-				Message:   fmt.Sprintf("Missing GE trailer for GS control #%s", grp.GS06),
-			})
 		} else {
-			if n, err := strconv.Atoi(strings.TrimSpace(grp.DeclaredGE01)); err != nil || n != len(grp.TransactionSets) {
-				issues = append(issues, Issue{
-					SegmentID:  "GE",
-					ElementPos: 1,
-					BadVal:     grp.DeclaredGE01,
-					Code:       "ERR_GE01_COUNT_MISMATCH",
+			gs06 := strings.TrimSpace(grp.GS06)
+			if gs06 != "" && seenGS06[gs06] {
+				gIssues = append(gIssues, Issue{
+					SegmentID:  "GS",
+					ElementPos: 6,
+					BadVal:     grp.GS06,
+					Code:       "ERR_DUPLICATE_GS06",
 					Severity:   "error",
-					Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", grp.DeclaredGE01, len(grp.TransactionSets)),
+					Category:   "syntax",
+					Scope:      "group",
+					GroupIdx:   gIdx,
+					AK9Code:    "6",
+					Message:    fmt.Sprintf("Duplicate functional group control number GS06=%q", grp.GS06),
 				})
 			}
-			if strings.TrimSpace(grp.DeclaredGE02) != strings.TrimSpace(grp.GS06) {
-				issues = append(issues, Issue{
-					SegmentID:  "GE",
-					ElementPos: 2,
-					BadVal:     grp.DeclaredGE02,
-					Code:       "ERR_GE02_CONTROL_MISMATCH",
-					Severity:   "error",
-					Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", grp.DeclaredGE02, grp.GS06),
+			if gs06 != "" {
+				seenGS06[gs06] = true
+			}
+
+			if !grp.HasGE {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GE",
+					Code:      "ERR_MISSING_GE",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "group",
+					GroupIdx:  gIdx,
+					AK9Code:   "3",
+					Message:   fmt.Sprintf("Missing GE trailer for GS control #%s", grp.GS06),
 				})
+			} else {
+				if n, err := strconv.Atoi(strings.TrimSpace(grp.DeclaredGE01)); err != nil || n != len(grp.TransactionSets) {
+					gIssues = append(gIssues, Issue{
+						SegmentID:  "GE",
+						ElementPos: 1,
+						BadVal:     grp.DeclaredGE01,
+						Code:       "ERR_GE01_COUNT_MISMATCH",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "group",
+						GroupIdx:   gIdx,
+						AK9Code:    "5",
+						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", grp.DeclaredGE01, len(grp.TransactionSets)),
+					})
+				}
+				if strings.TrimSpace(grp.DeclaredGE02) != gs06 {
+					gIssues = append(gIssues, Issue{
+						SegmentID:  "GE",
+						ElementPos: 2,
+						BadVal:     grp.DeclaredGE02,
+						Code:       "ERR_GE02_CONTROL_MISMATCH",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "group",
+						GroupIdx:   gIdx,
+						AK9Code:    "4",
+						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", grp.DeclaredGE02, grp.GS06),
+					})
+				}
 			}
 		}
 
-		for i := range grp.TransactionSets {
-			ts := &grp.TransactionSets[i]
-			issues = append(issues, ValidateTransactionSet(ts)...)
+		for _, seg := range grp.StraySegments {
+			gIssues = append(gIssues, Issue{
+				SegmentID: seg.ID,
+				Code:      "ERR_STRAY_SEGMENT",
+				Severity:  "error",
+				Category:  "syntax",
+				Scope:     "group",
+				GroupIdx:  gIdx,
+				Message:   fmt.Sprintf("Unexpected segment %q inside GS..GE outside ST..SE", seg.ID),
+			})
+		}
+
+		rep.GroupIssues[gIdx] = gIssues
+		rep.SetIssues[gIdx] = make([][]Issue, len(grp.TransactionSets))
+		seenST02 := make(map[string]bool, len(grp.TransactionSets))
+
+		for sIdx := range grp.TransactionSets {
+			ts := &grp.TransactionSets[sIdx]
+			rep.SetIssues[gIdx][sIdx] = validateTransactionSetWithContext(ts, grp, gIdx, sIdx, seenST02)
 		}
 	}
 
-	return issues
+	return rep
 }
 
 // ValidateTransactionSet validates a single ST..SE transaction set.
 func ValidateTransactionSet(ts *TransactionSet) []Issue {
+	return validateTransactionSetWithContext(ts, nil, 0, 0, nil)
+}
+
+func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup, gIdx, sIdx int, seenST02 map[string]bool) []Issue {
 	var issues []Issue
 	if ts == nil {
 		return issues
 	}
 
+	add := func(iss Issue) {
+		iss.Scope = "set"
+		iss.GroupIdx = gIdx
+		iss.SetIdx = sIdx
+		issues = append(issues, iss)
+	}
+
+	if grp != nil && grp.HasGS {
+		if wantGS01 := expectedGS01ForST01(strings.TrimSpace(ts.ST01)); wantGS01 != "" && strings.TrimSpace(grp.GS01) != wantGS01 {
+			add(Issue{
+				SegmentPos: 1,
+				SegmentID:  "ST",
+				ElementPos: 1,
+				AK5Code:    "1",
+				BadVal:     ts.ST01,
+				Code:       "ERR_GS01_ST01_MISMATCH",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #1 (ST01): Transaction set %q does not match functional group GS01=%q (expected %q)", ts.ST01, grp.GS01, wantGS01),
+			})
+		}
+	}
+	st02 := strings.TrimSpace(ts.ST02)
+	if seenST02 != nil && st02 != "" {
+		if seenST02[st02] {
+			add(Issue{
+				SegmentPos: 1,
+				SegmentID:  "ST",
+				ElementPos: 2,
+				AK5Code:    "23",
+				BadVal:     ts.ST02,
+				Code:       "ERR_DUPLICATE_ST02",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #1 (ST02): Duplicate transaction set control number %q within group", ts.ST02),
+			})
+		}
+		seenST02[st02] = true
+	}
+
 	var hlCount, po1Count, it1Count int
 	for _, seg := range ts.Segments {
+		if !isValidSegmentID(seg.ID) {
+			add(Issue{
+				SegmentPos: seg.PosInSet,
+				SegmentID:  seg.ID,
+				AK3Code:    "1",
+				BadVal:     seg.ID,
+				Code:       "ERR_INVALID_SEGMENT_ID",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #%d: Invalid segment identifier %q (must be 2-3 uppercase alphanumerics)", seg.PosInSet, seg.ID),
+			})
+			continue
+		}
 		switch seg.ID {
 		case "HL":
 			hlCount++
@@ -431,7 +811,7 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 			if seg.Elem(1) == "GM" {
 				res := VerifySSCC18(seg.Elem(2))
 				if !res.Valid {
-					issues = append(issues, Issue{
+					add(Issue{
 						SegmentPos: seg.PosInSet,
 						SegmentID:  "MAN",
 						ElementPos: 2,
@@ -441,6 +821,7 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 						BadVal:     seg.Elem(2),
 						Code:       "ERR_SSCC18_MOD10",
 						Severity:   "error",
+						Category:   "business",
 						Message:    fmt.Sprintf("Seg #%d (MAN*GM): Invalid GS1 SSCC-18 Mod-10 check digit — expected '%s', got '%s'", seg.PosInSet, res.Expected, res.Got),
 					})
 				}
@@ -460,7 +841,7 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 					expected = it1Count
 				}
 				if err != nil || (expected >= 0 && declared != expected) {
-					issues = append(issues, Issue{
+					add(Issue{
 						SegmentPos: seg.PosInSet,
 						SegmentID:  "CTT",
 						ElementPos: 1,
@@ -470,6 +851,7 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 						BadVal:     ctt01,
 						Code:       "ERR_CTT01_COUNT_MISMATCH",
 						Severity:   "error",
+						Category:   "business",
 						Message:    fmt.Sprintf("Seg #%d (CTT01): Declared count %q, expected %d", seg.PosInSet, ctt01, expected),
 					})
 				}
@@ -479,19 +861,21 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 
 	if ts.ST01 == "856" || hlCount > 0 {
 		_, hlIssues := BuildHLTree(ts)
-		issues = append(issues, hlIssues...)
+		for _, hi := range hlIssues {
+			add(hi)
+		}
 	}
 
 	if !ts.HasSE {
-		issues = append(issues, Issue{
+		add(Issue{
 			SegmentPos: len(ts.Segments) + 1,
 			SegmentID:  "SE",
 			ElementPos: 1,
 			ElemRef:    "96",
-			AK3Code:    "3",
-			AK4Code:    "1",
+			AK5Code:    "2",
 			Code:       "ERR_MISSING_SE",
 			Severity:   "error",
+			Category:   "syntax",
 			Message:    fmt.Sprintf("Missing SE trailer segment for ST*%s*%s", ts.ST01, ts.ST02),
 		})
 		return issues
@@ -499,30 +883,30 @@ func ValidateTransactionSet(ts *TransactionSet) []Issue {
 
 	actualSegs := len(ts.Segments)
 	if n, err := strconv.Atoi(strings.TrimSpace(ts.DeclaredSE01)); err != nil || n != actualSegs {
-		issues = append(issues, Issue{
+		add(Issue{
 			SegmentPos: actualSegs,
 			SegmentID:  "SE",
 			ElementPos: 1,
 			ElemRef:    "96",
-			AK3Code:    "8",
-			AK4Code:    "5",
+			AK5Code:    "4",
 			BadVal:     ts.DeclaredSE01,
 			Code:       "ERR_SE01_COUNT_MISMATCH",
 			Severity:   "error",
+			Category:   "syntax",
 			Message:    fmt.Sprintf("Seg #%d (SE01): Declared %s segments, actual ST..SE count is %d", actualSegs, ts.DeclaredSE01, actualSegs),
 		})
 	}
-	if strings.TrimSpace(ts.DeclaredSE02) != strings.TrimSpace(ts.ST02) {
-		issues = append(issues, Issue{
+	if strings.TrimSpace(ts.DeclaredSE02) != st02 {
+		add(Issue{
 			SegmentPos: actualSegs,
 			SegmentID:  "SE",
 			ElementPos: 2,
 			ElemRef:    "329",
-			AK3Code:    "8",
-			AK4Code:    "7",
+			AK5Code:    "3",
 			BadVal:     ts.DeclaredSE02,
 			Code:       "ERR_SE02_CONTROL_MISMATCH",
 			Severity:   "error",
+			Category:   "syntax",
 			Message:    fmt.Sprintf("Seg #%d (SE02): Control number %q does not match ST02 %q", actualSegs, ts.DeclaredSE02, ts.ST02),
 		})
 	}
