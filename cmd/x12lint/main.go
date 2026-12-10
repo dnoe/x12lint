@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -17,14 +18,21 @@ import (
 )
 
 var (
-	version = "0.3.0"
+	version = "0.3.1"
 	commit  = "dev"
 )
 
-const defaultAPIBase = "https://api.x12hook.dev"
+const (
+	defaultAPIBase     = "https://api.x12hook.dev"
+	defaultHTTPTimeout = 30 * time.Second
+)
+
+func defaultHTTPClient() *http.Client {
+	return &http.Client{Timeout: defaultHTTPTimeout}
+}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, http.DefaultClient))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, defaultHTTPClient()))
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
@@ -291,15 +299,15 @@ func cmdParseAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, clien
 	}
 
 	u := apiEndpoint(*endpoint) + "/v1/parse"
-	var q []string
+	q := url.Values{}
 	if *ack != "" {
-		q = append(q, "ack="+*ack)
+		q.Set("ack", *ack)
 	}
 	if *strict {
-		q = append(q, "strict=true")
+		q.Set("strict", "true")
 	}
-	if len(q) > 0 {
-		u += "?" + strings.Join(q, "&")
+	if encoded := q.Encode(); encoded != "" {
+		u += "?" + encoded
 	}
 	return callX12HookAPI(client, u, apiKey, "text/plain; charset=utf-8", *spendCap, raw, stdout, stderr)
 }
@@ -333,7 +341,7 @@ func cmdGenerateAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, cl
 
 func callX12HookAPI(client *http.Client, targetURL, apiKey, contentType, spendCap string, body []byte, stdout, stderr io.Writer) int {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = defaultHTTPClient()
 	}
 	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -399,7 +407,7 @@ type rpcError struct {
 
 func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = defaultHTTPClient()
 	}
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -590,7 +598,9 @@ func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) 
 			}
 			targetPath = "/v1/parse"
 			if args.Ack == "997" || args.Ack == "999" {
-				targetPath += "?ack=" + args.Ack
+				q := url.Values{}
+				q.Set("ack", args.Ack)
+				targetPath += "?" + q.Encode()
 			}
 			ctype = "text/plain; charset=utf-8"
 			body = []byte(args.X12)

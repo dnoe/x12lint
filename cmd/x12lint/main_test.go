@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sampleValid856 = "ISA*00*          *00*          *ZZ*ACMESUPPLIER   *01*006949550      *261208*2145*U*00401*000000842*0*P*>~" +
@@ -147,4 +148,36 @@ func TestMCPStdioServer(t *testing.T) {
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestDefaultHTTPClientAndQueryEncoding(t *testing.T) {
+	c := defaultHTTPClient()
+	if c.Timeout != 30*time.Second {
+		t.Fatalf("expected 30s default timeout, got %v", c.Timeout)
+	}
+
+	var gotRawQuery string
+	var gotAck string
+	var gotStrict string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawQuery = r.URL.RawQuery
+		gotAck = r.URL.Query().Get("ack")
+		gotStrict = r.URL.Query().Get("strict")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("X12HOOK_API_KEY", "x12_live_ok")
+	var out, errBuf bytes.Buffer
+	code := run([]string{"parse", "--api", "--endpoint", srv.URL, "--ack", "997&inject=1", "--strict"}, strings.NewReader(sampleValid856), &out, &errBuf, srv.Client())
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d (%s)", code, errBuf.String())
+	}
+	if gotAck != "997&inject=1" || gotStrict != "true" {
+		t.Fatalf("unexpected decoded query ack=%q strict=%q (raw=%q)", gotAck, gotStrict, gotRawQuery)
+	}
+	if strings.Contains(gotRawQuery, "&inject=") {
+		t.Fatalf("ack parameter was not URL-encoded: %q", gotRawQuery)
+	}
 }
