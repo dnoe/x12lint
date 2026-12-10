@@ -2,6 +2,8 @@
 
 Zero-dependency ANSI X12 EDI diagnostic CLI, Go envelope kernel (`pkg/envelope`), PII/price redactor, local stdio MCP server, and open-source golden protocol conformance suite (`conformance` + `x12conform`).
 
+**[x12hook.dev](https://x12hook.dev)** (Live X12 Workbench) · **[Protocol Docs](https://x12hook.dev/docs)** · **[LLMs.txt](https://x12hook.dev/llms.txt)**
+
 ## Install
 
 ```bash
@@ -56,6 +58,15 @@ x12conform --profile all --strict-billing
 ```bash
 x12conform --base-url http://127.0.0.1:8080 --api-key "$X12HOOK_API_KEY" --profile all --require-auth --strict-billing
 ```
+
+## Protocol Reference Guides (`x12hook.dev/docs`)
+
+- [X12 997 / 999 `AK3`, `AK4` & `AK5` Error Codes](https://x12hook.dev/docs/x12-997-ak3-ak4-ak5-error-codes)
+- [X12 856 ASN `HL` Hierarchy: `SOPI` vs `SOTPI`](https://x12hook.dev/docs/x12-856-asn-hl-hierarchy-sopi-vs-sotpi)
+- [106-Byte Fixed `ISA` Header & CRLF Delimiters](https://x12hook.dev/docs/x12-isa-106-byte-fixed-header-crlf-delimiters)
+- [GS1 SSCC-18 (`MAN*GM`) Modulo-10 Check Digit](https://x12hook.dev/docs/gs1-sscc-18-man-gm-modulo-10-check-digit)
+- [X12 810 `TDS` Implied Decimals (`N2` vs `R`)](https://x12hook.dev/docs/x12-810-tds-implied-decimal-n2-vs-r)
+- [Complete X12 Docs Index](https://x12hook.dev/docs) · [LLMs.txt](https://x12hook.dev/llms.txt)
 
 ## Exit Codes (`x12lint`)
 
