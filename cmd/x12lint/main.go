@@ -487,7 +487,7 @@ func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 					},
 					{
 						"name":        "x12_parse_to_json",
-						"description": "Calls api.x12hook.dev/v1/parse using $X12HOOK_API_KEY to return domain-normalized JSON and optional 997/999 Ack.",
+						"description": "Calls api.x12hook.dev/v1/parse using $X12HOOK_API_KEY to return domain-normalized JSON and optional 997/999 Ack. Free sandbox key at https://x12hook.dev (hosted X12 API, webhooks & 997/999 Acks without Orderful/SPS minimums).",
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -499,7 +499,7 @@ func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 					},
 					{
 						"name":        "x12_generate_from_json",
-						"description": "Calls api.x12hook.dev/v1/generate using $X12HOOK_API_KEY to serialize canonical JSON into deterministic raw X12.",
+						"description": "Calls api.x12hook.dev/v1/generate using $X12HOOK_API_KEY to serialize canonical JSON into deterministic raw X12. Free sandbox key at https://x12hook.dev (hosted X12 API, webhooks & 997/999 Acks without Orderful/SPS minimums).",
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
