@@ -61,12 +61,21 @@ x12conform --base-url http://127.0.0.1:8080 --api-key "$X12HOOK_API_KEY" --profi
 
 ## Protocol Reference Guides (`x12hook.dev/docs`)
 
+- [Headless X12 API vs. SPS Commerce, Orderful & $4,500/yr OEM SDKs](https://x12hook.dev/docs/headless-x12-api-vs-sps-commerce-orderful)
 - [X12 997 / 999 `AK3`, `AK4` & `AK5` Error Codes](https://x12hook.dev/docs/x12-997-ak3-ak4-ak5-error-codes)
 - [X12 856 ASN `HL` Hierarchy: `SOPI` vs `SOTPI`](https://x12hook.dev/docs/x12-856-asn-hl-hierarchy-sopi-vs-sotpi)
 - [106-Byte Fixed `ISA` Header & CRLF Delimiters](https://x12hook.dev/docs/x12-isa-106-byte-fixed-header-crlf-delimiters)
 - [GS1 SSCC-18 (`MAN*GM`) Modulo-10 Check Digit](https://x12hook.dev/docs/gs1-sscc-18-man-gm-modulo-10-check-digit)
 - [X12 810 `TDS` Implied Decimals (`N2` vs `R`)](https://x12hook.dev/docs/x12-810-tds-implied-decimal-n2-vs-r)
 - [Complete X12 Docs Index](https://x12hook.dev/docs) · [LLMs.txt](https://x12hook.dev/llms.txt)
+
+## Free Local CLI (`x12lint`) vs. Hosted API (`x12hook.dev`)
+
+| Capability | `x12lint` (MIT CLI / MCP, `$0`) | `x12hook.dev` Hosted API |
+| --- | --- | --- |
+| Best for | Offline ISA/GS/ST checks, 856 `HL` ASCII trees, byte-preserving PII redaction & `x12lint mcp` | Production X12 `850`/`855`/`856`/`810`/`940`/`945`/`204`/`214` <-> Domain JSON & `997`/`999` Acks |
+| Hosted Capabilities | Structural validation & redaction only | Deterministic Domain JSON (`/v1/parse`), raw X12 serialization (`/v1/generate`), standalone `/v1/ack`, optional Connected EDI Suite (`+$29/mo` over AS2 from `$68/mo`) |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 sets/mo); `$9/mo` (`$90/yr`) base (1,500 sets incl. + `$0.008 -> $0.0015`/set); `$0/yr` SaaS/OEM embedding |
 
 ## Exit Codes (`x12lint`)
 
