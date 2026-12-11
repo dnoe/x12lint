@@ -37,6 +37,35 @@ x12lint generate canonical.json --api
 x12lint mcp
 ```
 
+## GitHub Action (Offline CI/CD)
+
+Validate X12 EDI fixtures, test payloads, and partner samples directly in GitHub Actions — **100% offline** inside the runner with **zero API keys** and **zero network egress** (payloads never leave your runner).
+
+```yaml
+name: Lint X12 EDI
+on: [push, pull_request]
+
+jobs:
+  x12lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dnoe/x12lint@v0
+        with:
+          files: |
+            fixtures/**/*.x12
+            testdata/856_asn.x12
+```
+
+- **PR annotations & Job Summary:** Emits inline `::error` / `::warning` annotations on failing files and publishes a Markdown results table to `$GITHUB_STEP_SUMMARY`.
+- **Outputs:** `checked` (total files linted) and `failed` (number of failing files).
+
+| Input | Required | Default | Description |
+| --- | --- | --- | --- |
+| `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
+| `extra-args` | No | `""` | Additional flags passed to `x12lint check`. |
+| `version` | No | `latest` | Release tag (e.g. `v0.3.3`), `latest`, or `source` to build from source. |
+
 ## Protocol Conformance Suite (`x12conform` & `conformance`)
 
 The `github.com/dnoe/x12lint/conformance` package embeds 50+ golden X12/JSON/997/999 protocol fixtures and can be run against:
@@ -69,11 +98,11 @@ x12conform --base-url http://127.0.0.1:8080 --api-key "$X12HOOK_API_KEY" --profi
 - [X12 810 `TDS` Implied Decimals (`N2` vs `R`)](https://x12hook.dev/docs/x12-810-tds-implied-decimal-n2-vs-r)
 - [Complete X12 Docs Index](https://x12hook.dev/docs) · [LLMs.txt](https://x12hook.dev/llms.txt)
 
-## Free Local CLI (`x12lint`) vs. Hosted API (`x12hook.dev`)
+## Free Local CLI & GitHub Action (`x12lint`) vs. Hosted API (`x12hook.dev`)
 
-| Capability | `x12lint` (MIT CLI / MCP, `$0`) | `x12hook.dev` Hosted API |
+| Capability | `x12lint` (MIT CLI / GitHub Action / MCP, `$0`) | [`x12hook.dev`](https://x12hook.dev) Hosted API |
 | --- | --- | --- |
-| Best for | Offline ISA/GS/ST checks, 856 `HL` ASCII trees, byte-preserving PII redaction & `x12lint mcp` | Production X12 `850`/`855`/`856`/`810`/`940`/`945`/`204`/`214` <-> Domain JSON & `997`/`999` Acks |
+| Best for | Offline CI/CD linting (`dnoe/x12lint@v0`), ISA/GS/ST checks, 856 `HL` ASCII trees, byte-preserving PII redaction & `x12lint mcp` | Production X12 `850`/`855`/`856`/`810`/`940`/`945`/`204`/`214` <-> Domain JSON & `997`/`999` Acks |
 | Hosted Capabilities | Structural validation & redaction only | Deterministic Domain JSON (`/v1/parse`), raw X12 serialization (`/v1/generate`), standalone `/v1/ack`, optional Connected EDI Suite (`+$29/mo` over AS2 from `$68/mo`) |
 | Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 sets/mo); `$9/mo` (`$90/yr`) base (1,500 sets incl. + `$0.008 -> $0.0015`/set); `$0/yr` SaaS/OEM embedding |
 
@@ -83,3 +112,11 @@ x12conform --base-url http://127.0.0.1:8080 --api-key "$X12HOOK_API_KEY" --profi
 - `1`: Structural, check-digit, HL hierarchy, or trailer count errors detected.
 - `2`: CLI usage/I/O error or `ERR_HIPAA_PROHIBITED`.
 - `3`: API spend cap reached (`429`) or invalid API key (`401`).
+
+## Composable Webhook Pipeline & Related Tools
+
+`x12lint` and [`x12hook.dev`](https://x12hook.dev) are part of the [isomerica.net](https://isomerica.net) suite of single-purpose protocol and webhook tools:
+
+- **Webhook Pipeline Mix-ins:** [`sievehook.dev`](https://sievehook.dev) / [`sievelint`](https://github.com/dnoe/sievelint) (JSONPath filtering, deduplication & HMAC verification) · [`maphook.dev`](https://maphook.dev) / [`maplint`](https://github.com/dnoe/maplint) (deterministic JSON-to-JSON schema mapping) · [`spoolhook.dev`](https://spoolhook.dev) / [`spoolctl`](https://github.com/dnoe/spoolctl) (durable webhook buffering, retries & replay)
+- **EDI, Transport & Procurement:** [`edifacthook.dev`](https://edifacthook.dev) ([`edifactlint`](https://github.com/dnoe/edifactlint)) · [`cxmlhook.dev`](https://cxmlhook.dev) ([`cxmllint`](https://github.com/dnoe/cxmllint)) · [`as2hook.dev`](https://as2hook.dev) ([`as2send`](https://github.com/dnoe/as2send)) · [`zughook.dev`](https://zughook.dev)
+- **Logistics, Industrial & Finance:** [`cargohook.dev`](https://cargohook.dev) ([`cargolint`](https://github.com/dnoe/cargolint)) · [`gpshook.dev`](https://gpshook.dev) ([`gpslint`](https://github.com/dnoe/gpslint)) · [`ocpphook.dev`](https://ocpphook.dev) ([`ocpplint`](https://github.com/dnoe/ocpplint)) · [`ledeshook.dev`](https://ledeshook.dev) ([`ledeslint`](https://github.com/dnoe/ledeslint)) · [`xerhook.dev`](https://xerhook.dev) ([`xerlint`](https://github.com/dnoe/xerlint))

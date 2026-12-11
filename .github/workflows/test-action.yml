@@ -1,0 +1,35 @@
+name: Test GitHub Action
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run x12lint action (latest release)
+        id: lint
+        uses: ./
+        with:
+          files: |
+            conformance/testdata/parse/850_004010_basic.x12
+            conformance/testdata/parse/856_004010_sopi_clean.x12
+          version: latest
+
+      - name: Verify action outputs
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint.outputs.checked }}
+          FAILED: ${{ steps.lint.outputs.failed }}
+        run: |
+          echo "checked=${CHECKED} failed=${FAILED}"
+          test "${CHECKED}" = "2"
+          test "${FAILED}" = "0"

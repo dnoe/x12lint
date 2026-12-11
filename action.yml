@@ -1,0 +1,305 @@
+name: "X12 EDI Linter (x12lint)"
+author: "Dan Noé (isomerica labs)"
+description: "100% offline ANSI X12 EDI linter for ISA/GS/ST/SE/GE/IEA trailers, CTT counts, 856 HL DAGs, and GS1 SSCC-18 check digits."
+
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  files:
+    description: "Newline- or space-separated X12 file paths, directories, or globs to validate."
+    required: true
+  extra-args:
+    description: "Additional CLI flags passed to `x12lint check`."
+    required: false
+    default: ""
+  version:
+    description: "Release version tag (e.g. `v0.3.3`), `latest`, or `source` to build from the action repository."
+    required: false
+    default: "latest"
+
+outputs:
+  checked:
+    description: "Total number of files checked."
+    value: ${{ steps.lint.outputs.checked }}
+  failed:
+    description: "Number of files that failed validation."
+    value: ${{ steps.lint.outputs.failed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve x12lint binary
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        REPO="dnoe/x12lint"
+        BIN_NAME="x12lint"
+        BIN_DIR="${RUNNER_TEMP:-/tmp}/${BIN_NAME}-bin"
+        TMP_DIR="$(mktemp -d)"
+        trap 'rm -rf "$TMP_DIR"' EXIT
+        mkdir -p "$BIN_DIR"
+
+        if [ "$INPUT_VERSION" = "source" ]; then
+          (cd "$ACTION_PATH" && go build -o "$BIN_DIR/$BIN_NAME" "./cmd/$BIN_NAME")
+          chmod +x "$BIN_DIR/$BIN_NAME"
+          echo "bin=$BIN_DIR/$BIN_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=source" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        case "$OS" in
+          linux|darwin) ;;
+          *) echo "::error::Unsupported OS: $OS"; exit 1 ;;
+        esac
+
+        RAW_ARCH="$(uname -m)"
+        case "$RAW_ARCH" in
+          x86_64|amd64) ARCH="amd64" ;;
+          aarch64|arm64) ARCH="arm64" ;;
+          *) echo "::error::Unsupported architecture: $RAW_ARCH"; exit 1 ;;
+        esac
+
+        if [ "$INPUT_VERSION" = "latest" ] || [ -z "$INPUT_VERSION" ]; then
+          FINAL_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+          TAG="${FINAL_URL##*/}"
+          if [ -z "$TAG" ] || [ "$TAG" = "latest" ] || [ "$TAG" = "releases" ]; then
+            echo "::error::Failed to resolve latest release tag for ${REPO} (resolved URL: ${FINAL_URL})"
+            exit 1
+          fi
+        else
+          TAG="v${INPUT_VERSION#v}"
+        fi
+
+        VER="${TAG#v}"
+        ASSET="${BIN_NAME}_${VER}_${OS}_${ARCH}.tar.gz"
+        BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+
+        echo "Downloading ${ASSET} (${TAG})..."
+        curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+
+        CHECKSUMS_FILE="${TMP_DIR}/checksums.txt"
+        if ! curl -fsSL "${BASE_URL}/checksums.txt" -o "$CHECKSUMS_FILE"; then
+          if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "$CHECKSUMS_FILE"; then
+            echo "::error::Failed to download checksums.txt or SHA256SUMS.txt for ${TAG}"
+            exit 1
+          fi
+        fi
+
+        EXPECTED_SHA="$(awk -v f="$ASSET" '{name=$2; sub(/^\*/, "", name); sub(/^.*\//, "", name); if (name == f) {print $1; exit}}' "$CHECKSUMS_FILE")"
+        if [ -z "$EXPECTED_SHA" ]; then
+          echo "::error::Checksum entry for ${ASSET} not found in release checksums"
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
+        else
+          ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
+        fi
+
+        if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+          echo "::error::SHA256 mismatch for ${ASSET}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}"
+          exit 1
+        fi
+
+        tar -xzf "${TMP_DIR}/${ASSET}" -C "$BIN_DIR"
+        if [ ! -f "${BIN_DIR}/${BIN_NAME}" ]; then
+          FOUND_BIN="$(find "$BIN_DIR" -type f -name "$BIN_NAME" | head -n 1)"
+          if [ -z "$FOUND_BIN" ]; then
+            echo "::error::Binary ${BIN_NAME} not found after extracting ${ASSET}"
+            exit 1
+          fi
+          mv "$FOUND_BIN" "${BIN_DIR}/${BIN_NAME}"
+        fi
+        chmod +x "${BIN_DIR}/${BIN_NAME}"
+
+        echo "bin=${BIN_DIR}/${BIN_NAME}" >> "$GITHUB_OUTPUT"
+        echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+
+    - name: Run x12lint check (offline)
+      id: lint
+      shell: bash
+      env:
+        BIN_PATH: ${{ steps.install.outputs.bin }}
+        BIN_VERSION: ${{ steps.install.outputs.version }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        python3 - <<'PY'
+        from __future__ import annotations
+        import glob
+        import json
+        import os
+        import shlex
+        import subprocess
+        import sys
+
+
+        def esc_data(s: str) -> str:
+            return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+        def esc_prop(s: str) -> str:
+            return esc_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
+        def md_cell(s: str) -> str:
+            return s.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+        def expand_targets(raw: str) -> list[str]:
+            tokens: list[str] = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    tokens.extend(shlex.split(line))
+                except ValueError:
+                    tokens.extend(line.split())
+
+            seen: set[str] = set()
+            matched: list[str] = []
+            for tok in tokens:
+                hits = sorted(glob.glob(tok, recursive=True))
+                if not hits:
+                    if os.path.exists(tok):
+                        hits = [tok]
+                    else:
+                        print(f"::error::No files matched pattern: {esc_data(tok)}")
+                        sys.exit(1)
+                for h in hits:
+                    if os.path.isdir(h):
+                        for root, dirs, files in os.walk(h):
+                            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                            for fn in sorted(files):
+                                if fn.startswith("."):
+                                    continue
+                                p = os.path.join(root, fn)
+                                if p not in seen:
+                                    seen.add(p)
+                                    matched.append(p)
+                    elif os.path.isfile(h):
+                        if h not in seen:
+                            seen.add(h)
+                            matched.append(h)
+            return matched
+
+
+        bin_path = os.environ["BIN_PATH"]
+        bin_version = os.environ.get("BIN_VERSION", "")
+        raw_files = os.environ.get("INPUT_FILES", "")
+        extra_args = shlex.split(os.environ.get("INPUT_EXTRA_ARGS", ""))
+
+        targets = expand_targets(raw_files)
+        if not targets:
+            print("::error::No files matched input 'files'.")
+            sys.exit(1)
+
+        checked = 0
+        failed = 0
+        rows: list[tuple[str, str, int, int, str]] = []
+
+        for path in targets:
+            checked += 1
+            cmd = [bin_path, "check", "--json", *extra_args, path]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+
+            data = None
+            stdout_str = proc.stdout.strip()
+            stderr_str = proc.stderr.strip()
+            if stdout_str:
+                try:
+                    data = json.loads(stdout_str)
+                except json.JSONDecodeError:
+                    data = None
+
+            errors: list[str] = []
+            warnings: list[str] = []
+
+            if isinstance(data, dict):
+                if data.get("error"):
+                    errors.append(str(data["error"]))
+                for iss in data.get("issues") or []:
+                    if not isinstance(iss, dict):
+                        continue
+                    sev = str(iss.get("severity", "error")).lower()
+                    code = str(iss.get("code", "")).strip()
+                    seg_id = str(iss.get("segment_id", "")).strip()
+                    seg_pos = iss.get("segment_pos")
+                    msg = str(iss.get("message", "")).strip()
+                    loc = f" ({seg_id}#{seg_pos})" if seg_id and seg_pos else (f" ({seg_id})" if seg_id else "")
+                    text = f"{code}{loc}: {msg}" if code else f"{loc.strip()}: {msg}".lstrip(": ")
+                    if sev == "warning":
+                        warnings.append(text)
+                    else:
+                        errors.append(text)
+
+            if proc.returncode != 0 and not errors:
+                fallback = stderr_str or stdout_str or f"x12lint exited with status {proc.returncode}"
+                errors.append(fallback)
+
+            for w in warnings:
+                print(f"::warning file={esc_prop(path)}::{esc_data(w)}")
+            for e in errors:
+                print(f"::error file={esc_prop(path)}::{esc_data(e)}")
+
+            if proc.returncode != 0 or errors:
+                failed += 1
+                status = "FAIL"
+                detail = "; ".join(errors[:3])
+                if len(errors) > 3:
+                    detail += f" (+{len(errors) - 3} more)"
+            else:
+                status = "PASS"
+                if warnings:
+                    detail = f"{len(warnings)} warning(s): {warnings[0]}"
+                else:
+                    detail = "OK"
+
+            rows.append((path, status, len(errors), len(warnings), detail))
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"checked={checked}\n")
+                fh.write(f"failed={failed}\n")
+
+        passed = checked - failed
+        summary_lines = [
+            f"### x12lint offline validation ({bin_version})",
+            "",
+            f"Checked **{checked}** file(s) — **{passed}** passed, **{failed}** failed.",
+            "",
+            "| File | Status | Errors | Warnings | Details |",
+            "| --- | --- | ---: | ---: | --- |",
+        ]
+        for path, status, err_n, warn_n, detail in rows:
+            icon = "✅ PASS" if status == "PASS" else "❌ FAIL"
+            summary_lines.append(
+                f"| `{md_cell(path)}` | {icon} | {err_n} | {warn_n} | {md_cell(detail)} |"
+            )
+        summary_lines.extend([
+            "",
+            "<sub>Validated 100% offline with [dnoe/x12lint](https://github.com/dnoe/x12lint) · Need hosted X12 JSON translation, 997/999 Acks & webhooks? [x12hook.dev](https://x12hook.dev)</sub>",
+            "",
+        ])
+
+        summary_text = "\n".join(summary_lines)
+        gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if gh_summary:
+            with open(gh_summary, "a", encoding="utf-8") as fh:
+                fh.write(summary_text)
+        else:
+            print(summary_text)
+
+        if failed > 0:
+            sys.exit(1)
+        PY
