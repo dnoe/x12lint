@@ -56,7 +56,14 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 
 	sepCount := 0
 	isa16Idx := -1
-	for i := 3; i < len(buf); i++ {
+	maxScan := len(buf)
+	if maxScan > 256 {
+		maxScan = 256
+	}
+	for i := 3; i < maxScan; i++ {
+		if buf[i] == '\r' || buf[i] == '\n' {
+			return Delimiters{}, nil, ErrTruncatedISA
+		}
 		if buf[i] == elemSep {
 			sepCount++
 			if sepCount == 16 {
@@ -85,7 +92,7 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 
 	var repSep byte
 	var repStr string
-	if strings.TrimSpace(isaElems[12]) == "00501" {
+	if isaVersionHasRepSep(isaElems[12]) {
 		if len(isaElems[11]) == 1 && isaElems[11][0] != 'U' && isaElems[11][0] != ' ' {
 			cand := isaElems[11][0]
 			if isAlphaNumOrSpace(cand) || cand == '\r' || cand == '\n' || cand == elemSep || cand == compSep || cand == segTerm {
@@ -107,6 +114,19 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 		RepStr:     repStr,
 	}
 	return d, isaElems, nil
+}
+
+func isaVersionHasRepSep(ver string) bool {
+	v := strings.TrimSpace(ver)
+	if len(v) != 5 {
+		return false
+	}
+	for i := 0; i < 5; i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	return v >= "00402"
 }
 
 func formatTermDisplay(b byte) string {

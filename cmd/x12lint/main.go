@@ -194,22 +194,24 @@ func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
-	ic, err := envelope.Parse(raw)
+	ics, err := envelope.ParseAll(raw)
 	if err != nil {
 		fmt.Fprintf(stderr, "parse error: %v\n", err)
 		return 1
 	}
 	hasErr := false
-	for _, g := range ic.Groups {
-		for i := range g.TransactionSets {
-			ts := &g.TransactionSets[i]
-			tree, issues := envelope.BuildHLTree(ts)
-			fmt.Fprintf(stdout, "=== ST*%s*%s (%d bytes) ===\n", ts.ST01, ts.ST02, ts.ByteLen)
-			fmt.Fprintln(stdout, envelope.RenderHLTreeASCII(ts, tree))
-			for _, iss := range issues {
-				fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
-				if iss.Severity == "error" {
-					hasErr = true
+	for _, ic := range ics {
+		for _, g := range ic.Groups {
+			for i := range g.TransactionSets {
+				ts := &g.TransactionSets[i]
+				tree, issues := envelope.BuildHLTree(ts)
+				fmt.Fprintf(stdout, "=== ST*%s*%s (%d bytes) ===\n", ts.ST01, ts.ST02, ts.ByteLen)
+				fmt.Fprintln(stdout, envelope.RenderHLTreeASCII(ts, tree))
+				for _, iss := range issues {
+					fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+					if iss.Severity == "error" {
+						hasErr = true
+					}
 				}
 			}
 		}
@@ -551,16 +553,22 @@ func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) 
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return mcpTextResult("invalid arguments: "+err.Error(), true)
 		}
-		ic, err := envelope.Parse([]byte(args.X12))
+		ics, err := envelope.ParseAll([]byte(args.X12))
 		if err != nil {
 			return mcpTextResult(fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error()), true)
 		}
-		issues := envelope.Validate(ic)
+		var issues []envelope.Issue
+		totalGroups := 0
+		for _, ic := range ics {
+			totalGroups += len(ic.Groups)
+			issues = append(issues, envelope.Validate(ic)...)
+		}
 		out, _ := json.MarshalIndent(map[string]any{
-			"ok":         !envelope.HasErrors(issues),
-			"delimiters": ic.Delimiters,
-			"groups":     len(ic.Groups),
-			"issues":     issues,
+			"ok":           !envelope.HasErrors(issues),
+			"interchanges": len(ics),
+			"delimiters":   ics[0].Delimiters,
+			"groups":       totalGroups,
+			"issues":       issues,
 		}, "", "  ")
 		return mcpTextResult(string(out), envelope.HasErrors(issues))
 

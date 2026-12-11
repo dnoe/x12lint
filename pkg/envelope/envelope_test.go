@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -414,5 +415,106 @@ func TestTA1InterchangeAcknowledgment(t *testing.T) {
 	misIssues := Validate(icMis)
 	if !HasErrors(misIssues) {
 		t.Fatalf("expected misplaced TA1 inside GS..GE to fail validation")
+	}
+}
+
+func TestNIT630AndNIT631EnvelopeHardening(t *testing.T) {
+	// 1. 100k-deep HL chain stops cleanly at MaxHLDepth and stays <5 MiB.
+	var sb strings.Builder
+	sb.WriteString("ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*>~GS*SH*ACME*TARGET*20261208*1200*1*X*004010~ST*856*0001~BSN*00*ASN-DEEP*20261208*1200*0001~")
+	for i := 1; i <= 100000; i++ {
+		if i == 1 {
+			sb.WriteString("HL*1**S~")
+		} else {
+			sb.WriteString("HL*")
+			sb.WriteString(strconv.Itoa(i))
+			sb.WriteByte('*')
+			sb.WriteString(strconv.Itoa(i - 1))
+			sb.WriteString("*P~")
+		}
+	}
+	sb.WriteString("SE*100003*0001~GE*1*1~IEA*1*000000777~")
+	deepIC, err := Parse([]byte(sb.String()))
+	if err != nil {
+		t.Fatalf("Parse deep 856 failed: %v", err)
+	}
+	tsDeep := &deepIC.Groups[0].TransactionSets[0]
+	runtime.GC()
+	var m0, m1, m2 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	tree, hlIssues := BuildHLTree(tsDeep)
+	runtime.ReadMemStats(&m1)
+	ascii := RenderHLTreeASCII(tsDeep, tree)
+	runtime.ReadMemStats(&m2)
+	hasMaxDepthErr := false
+	for _, iss := range hlIssues {
+		if iss.Code == "ERR_HL_MAX_DEPTH" {
+			hasMaxDepthErr = true
+			break
+		}
+	}
+	if !hasMaxDepthErr {
+		t.Fatalf("expected ERR_HL_MAX_DEPTH in %d issues, got first=%+v", len(hlIssues), hlIssues[:min(3, len(hlIssues))])
+	}
+	if ascii == "" {
+		t.Fatal("expected non-empty ASCII tree")
+	}
+	renderMiB := (m2.TotalAlloc - m1.TotalAlloc) >> 20
+	treeMiB := (m1.TotalAlloc - m0.TotalAlloc) >> 20
+	if renderMiB >= 2 {
+		t.Fatalf("RenderHLTreeASCII on deep 856 allocated %d MiB (want < 2 MiB)", renderMiB)
+	}
+	if treeMiB >= 20 {
+		t.Fatalf("BuildHLTree on 100k nodes allocated %d MiB (want < 20 MiB)", treeMiB)
+	}
+
+	// 2. Format preserves multiple interchanges.
+	icA := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000001*0*P*>~GS*PO*ACME*TARGET*20261208*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO-1**20261208~SE*3*0001~GE*1*1~IEA*1*000000001~"
+	icB := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1201*U*00401*000000002*0*P*>~GS*PO*ACME*TARGET*20261208*1201*2*X*004010~ST*850*0002~BEG*00*NE*PO-2**20261208~SE*3*0002~GE*1*2~IEA*1*000000002~"
+	fmtMulti, err := Format([]byte(icA+icB), true)
+	if err != nil {
+		t.Fatalf("Format multi-interchange failed: %v", err)
+	}
+	if !strings.Contains(string(fmtMulti), "000000001") || !strings.Contains(string(fmtMulti), "000000002") {
+		t.Fatalf("Format dropped second interchange:\n%s", fmtMulti)
+	}
+
+	// 3. Truncated ISA must not bleed across newline into GS.
+	truncISA := "ISA*00*          *00*          *ZZ*ACME\nGS*PO*ACME*TARGET*20261208*1200*1*X*004010~" + strings.Repeat("*X", 16) + ">~"
+	if _, _, err := ExtractDelimiters([]byte(truncISA)); !errors.Is(err, ErrTruncatedISA) {
+		t.Fatalf("expected ErrTruncatedISA on newline inside ISA, got %v", err)
+	}
+
+	// 4. Version-aware ISA11 repetition separator (00402 and 00502), ISA01 01..06 valid, ISA03 rejects 02, GS validation.
+	for _, ver := range []string{"00402", "00502"} {
+		hdr := "ISA*06*AUTHINFO  *01*SECINFO   *ZZ*ACME           *ZZ*TARGET         *240229*1200*^*" + ver + "*000000010*0*P*>~" +
+			"GS*PO*ACME*TARGET*20240229*1200*10*X*005010~ST*850*0001~BEG*00*NE*PO-1**20240229~SE*3*0001~GE*1*10~IEA*1*000000010~"
+		parsed, perr := Parse([]byte(hdr))
+		if perr != nil {
+			t.Fatalf("ver=%s Parse failed: %v", ver, perr)
+		}
+		if parsed.Delimiters.Repetition != '^' {
+			t.Fatalf("ver=%s expected repetition '^', got %+v", ver, parsed.Delimiters)
+		}
+		if iss := Validate(parsed); HasErrors(iss) {
+			t.Fatalf("ver=%s expected valid ISA01=06/ISA03=01/240229 leap day, got %+v", ver, iss)
+		}
+	}
+
+	badHeaders := "ISA*00*          *02*          *ZZ*ACME           *ZZ*TARGET         *260231*1200*U*00401*000000011*0*P*>~" +
+		"GS*P*A*B*20250229*2599*BAD*Z*004010~ST*850*0001~BEG*00*NE*PO-1**20261208~SE*3*0001~GE*1*BAD~IEA*1*000000011~"
+	icBad, err := Parse([]byte(badHeaders))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allBad := Validate(icBad)
+	gotCodes := make(map[string]bool)
+	for _, iss := range allBad {
+		gotCodes[iss.Code] = true
+	}
+	for _, want := range []string{"ERR_ISA03_INVALID", "ERR_ISA09_INVALID_DATE", "ERR_GS01_INVALID", "ERR_GS02_INVALID", "ERR_GS03_INVALID", "ERR_GS04_INVALID_DATE", "ERR_GS05_INVALID_TIME", "ERR_GS06_INVALID", "ERR_GS07_INVALID"} {
+		if !gotCodes[want] {
+			t.Fatalf("missing expected code %s in %+v", want, allBad)
+		}
 	}
 }

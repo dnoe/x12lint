@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const MaxHLDepth = 32
 
 // VerifySSCC18 validates an 18-digit SSCC-18 or 20-digit (00 AI + SSCC-18)
 // using the GS1 3-1-3-1 Modulo-10 check digit algorithm.
@@ -64,16 +67,26 @@ func hlLevelRank(code string) (int, bool) {
 // BuildHLTree builds the HL DAG for an 856 (or other HL-based set) and returns
 // structural errors and hierarchy warnings.
 func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
-	tree := &HLTree{
-		ByID: make(map[string]*HLNode),
-	}
-	var issues []Issue
 	if ts == nil {
-		return tree, issues
+		return &HLTree{ByID: make(map[string]*HLNode)}, nil
 	}
+	hlCount := 0
+	for _, seg := range ts.Segments {
+		if seg.ID == "HL" {
+			hlCount++
+		}
+	}
+	tree := &HLTree{
+		ByID:  make(map[string]*HLNode, hlCount),
+		Order: make([]*HLNode, 0, hlCount),
+	}
+	nodePool := make([]HLNode, hlCount)
+	poolIdx := 0
+	var issues []Issue
 
 	var curNode *HLNode
 	expectedSeq := 1
+	maxDepthReported := false
 
 	for _, seg := range ts.Segments {
 		if seg.ID != "HL" {
@@ -87,12 +100,12 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 		parentID := strings.TrimSpace(seg.Elem(2))
 		levelCode := strings.TrimSpace(seg.Elem(3))
 
-		node := &HLNode{
-			ID:         hlID,
-			ParentID:   parentID,
-			LevelCode:  levelCode,
-			SegmentPos: seg.PosInSet,
-		}
+		node := &nodePool[poolIdx]
+		poolIdx++
+		node.ID = hlID
+		node.ParentID = parentID
+		node.LevelCode = levelCode
+		node.SegmentPos = seg.PosInSet
 		tree.Order = append(tree.Order, node)
 		curNode = node
 
@@ -148,6 +161,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 		}
 
 		if parentID == "" {
+			node.depth = 1
 			tree.Roots = append(tree.Roots, node)
 			continue
 		}
@@ -191,6 +205,33 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 			continue
 		}
 
+		parentDepth := parent.depth
+		if parentDepth <= 0 {
+			parentDepth = 1
+		}
+		curDepth := parentDepth + 1
+		node.depth = curDepth
+		if curDepth > MaxHLDepth {
+			node.Orphaned = true
+			if !maxDepthReported {
+				maxDepthReported = true
+				tree.Orphans = append(tree.Orphans, node)
+				issues = append(issues, Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "HL",
+					ElementPos: 2,
+					ElemRef:    "734",
+					AK3Code:    "8",
+					AK4Code:    "7",
+					BadVal:     parentID,
+					Code:       "ERR_HL_MAX_DEPTH",
+					Severity:   "error",
+					Category:   "business",
+					Message:    fmt.Sprintf("Seg #%d (HL*%s*%s*%s): HL hierarchy depth %d exceeds maximum allowed depth %d", seg.PosInSet, hlID, parentID, levelCode, curDepth, MaxHLDepth),
+				})
+			}
+			continue
+		}
 		parent.Children = append(parent.Children, node)
 
 		if pRank, pOK := hlLevelRank(parent.LevelCode); pOK {
@@ -215,63 +256,109 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 	return tree, issues
 }
 
+type hlRenderFrame struct {
+	node      *HLNode
+	depth     int
+	indentLen int
+	isLast    bool
+	isRoot    bool
+}
+
 // RenderHLTreeASCII renders a readable 2D ASCII diagram of an 856 HL tree.
 func RenderHLTreeASCII(ts *TransactionSet, tree *HLTree) string {
 	if ts == nil || tree == nil || len(tree.Order) == 0 {
 		return "// No HL segments parsed"
 	}
 
+	var bsn Segment
+	for _, s := range ts.Segments {
+		if s.ID == "BSN" {
+			bsn = s
+			break
+		}
+	}
+
 	var b strings.Builder
-	var renderNode func(n *HLNode, prefix string, isLast bool, isRoot bool)
-	renderNode = func(n *HLNode, prefix string, isLast bool, isRoot bool) {
-		summary := summarizeHLNode(ts, n)
-		if isRoot {
-			fmt.Fprintf(&b, "[%s] HL#%s %s\n", n.LevelCode, n.ID, summary)
-		} else {
-			branch := "├── "
-			if isLast {
-				branch = "└── "
+	prefixBuf := make([]byte, 0, MaxHLDepth*7)
+	stack := make([]hlRenderFrame, 0, 64)
+
+	runStack := func() {
+		for len(stack) > 0 {
+			f := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if f.node == nil {
+				continue
 			}
-			fmt.Fprintf(&b, "%s%s[%s] HL#%s %s\n", prefix, branch, n.LevelCode, n.ID, summary)
-		}
-		nextPrefix := prefix
-		if !isRoot {
-			if isLast {
-				nextPrefix += "     "
+			prefixBuf = prefixBuf[:f.indentLen]
+			summary := summarizeHLNodeWithBSN(bsn, f.node)
+			if f.isRoot {
+				fmt.Fprintf(&b, "[%s] HL#%s %s\n", f.node.LevelCode, f.node.ID, summary)
 			} else {
-				nextPrefix += "│    "
+				branch := "├── "
+				if f.isLast {
+					branch = "└── "
+				}
+				b.Write(prefixBuf)
+				b.WriteString(branch)
+				fmt.Fprintf(&b, "[%s] HL#%s %s\n", f.node.LevelCode, f.node.ID, summary)
 			}
-		}
-		for i, ch := range n.Children {
-			renderNode(ch, nextPrefix, i == len(n.Children)-1, false)
+			if len(f.node.Children) > 0 && f.depth < MaxHLDepth {
+				nextIndentLen := f.indentLen
+				if !f.isRoot {
+					if f.isLast {
+						prefixBuf = append(prefixBuf, "     "...)
+					} else {
+						prefixBuf = append(prefixBuf, "│    "...)
+					}
+					nextIndentLen = len(prefixBuf)
+				}
+				for i := len(f.node.Children) - 1; i >= 0; i-- {
+					stack = append(stack, hlRenderFrame{
+						node:      f.node.Children[i],
+						depth:     f.depth + 1,
+						indentLen: nextIndentLen,
+						isLast:    i == len(f.node.Children)-1,
+						isRoot:    false,
+					})
+				}
+			}
 		}
 	}
 
 	for i, root := range tree.Roots {
-		renderNode(root, "", i == len(tree.Roots)-1, true)
+		stack = append(stack[:0], hlRenderFrame{
+			node:      root,
+			depth:     0,
+			indentLen: 0,
+			isLast:    i == len(tree.Roots)-1,
+			isRoot:    true,
+		})
+		runStack()
 	}
 	for _, orph := range tree.Orphans {
 		fmt.Fprintf(&b, "[!] ORPHANED SUBTREE: HL#%s (level %s) points to missing parent HL02='%s'\n", orph.ID, orph.LevelCode, orph.ParentID)
-		for i, ch := range orph.Children {
-			renderNode(ch, "     ", i == len(orph.Children)-1, false)
+		if len(orph.Children) > 0 {
+			prefixBuf = append(prefixBuf[:0], "     "...)
+			stack = stack[:0]
+			for i := len(orph.Children) - 1; i >= 0; i-- {
+				stack = append(stack, hlRenderFrame{
+					node:      orph.Children[i],
+					depth:     1,
+					indentLen: len(prefixBuf),
+					isLast:    i == len(orph.Children)-1,
+					isRoot:    false,
+				})
+			}
+			runStack()
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func summarizeHLNode(ts *TransactionSet, n *HLNode) string {
+func summarizeHLNodeWithBSN(bsn Segment, n *HLNode) string {
 	var parts []string
-	findInSet := func(id string) Segment {
-		for _, s := range ts.Segments {
-			if s.ID == id {
-				return s
-			}
-		}
-		return Segment{}
-	}
 	switch n.LevelCode {
 	case "S":
-		bsn := findInSet("BSN")
 		parts = append(parts, "Shipment")
 		if bsn.Elem(2) != "" {
 			parts = append(parts, bsn.Elem(2))
@@ -344,9 +431,40 @@ func isValidYYMMDD(s string) bool {
 	if len(s) != 6 || !isAllDigits(s) {
 		return false
 	}
+	yy := int(s[0]-'0')*10 + int(s[1]-'0')
 	mm := int(s[2]-'0')*10 + int(s[3]-'0')
 	dd := int(s[4]-'0')*10 + int(s[5]-'0')
-	return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31
+	t := time.Date(2000+yy, time.Month(mm), dd, 0, 0, 0, 0, time.UTC)
+	return t.Year() == 2000+yy && int(t.Month()) == mm && t.Day() == dd
+}
+
+func isValidYYYYMMDD(s string) bool {
+	if len(s) != 8 || !isAllDigits(s) {
+		return false
+	}
+	yyyy := int(s[0]-'0')*1000 + int(s[1]-'0')*100 + int(s[2]-'0')*10 + int(s[3]-'0')
+	mm := int(s[4]-'0')*10 + int(s[5]-'0')
+	dd := int(s[6]-'0')*10 + int(s[7]-'0')
+	t := time.Date(yyyy, time.Month(mm), dd, 0, 0, 0, 0, time.UTC)
+	return t.Year() == yyyy && int(t.Month()) == mm && t.Day() == dd
+}
+
+func isValidGSTime(s string) bool {
+	if (len(s) != 4 && len(s) != 6 && len(s) != 7 && len(s) != 8) || !isAllDigits(s) {
+		return false
+	}
+	hh := int(s[0]-'0')*10 + int(s[1]-'0')
+	mm := int(s[2]-'0')*10 + int(s[3]-'0')
+	if hh > 23 || mm > 59 {
+		return false
+	}
+	if len(s) >= 6 {
+		ss := int(s[4]-'0')*10 + int(s[5]-'0')
+		if ss > 59 {
+			return false
+		}
+	}
+	return true
 }
 
 func isValidHHMM(s string) bool {
@@ -419,7 +537,9 @@ func validateISA(ic *Interchange) []Issue {
 	}
 
 	isa01 := ic.ISA[1]
-	if isa01 != "00" && isa01 != "03" {
+	switch isa01 {
+	case "00", "01", "02", "03", "04", "05", "06":
+	default:
 		issues = append(issues, Issue{
 			SegmentID:  "ISA",
 			ElementPos: 1,
@@ -429,11 +549,11 @@ func validateISA(ic *Interchange) []Issue {
 			Category:   "syntax",
 			Scope:      "interchange",
 			TA1Code:    "002",
-			Message:    fmt.Sprintf("ISA01 authorization qualifier %q must be '00' or '03'", isa01),
+			Message:    fmt.Sprintf("ISA01 authorization qualifier %q must be one of '00'..'06'", isa01),
 		})
 	}
 	isa03 := ic.ISA[3]
-	if len(isa03) != 2 || !isAllDigits(isa03) {
+	if isa03 != "00" && isa03 != "01" {
 		issues = append(issues, Issue{
 			SegmentID:  "ISA",
 			ElementPos: 3,
@@ -443,7 +563,7 @@ func validateISA(ic *Interchange) []Issue {
 			Category:   "syntax",
 			Scope:      "interchange",
 			TA1Code:    "003",
-			Message:    fmt.Sprintf("ISA03 security qualifier %q must be 2 digits", isa03),
+			Message:    fmt.Sprintf("ISA03 security qualifier %q must be '00' or '01'", isa03),
 		})
 	}
 	for _, spec := range []struct {
@@ -639,6 +759,7 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 			Severity:  "error",
 			Category:  "syntax",
 			Scope:     "interchange",
+			TA1Code:   "022",
 			Message:   fmt.Sprintf("Unexpected segment %q outside functional group / transaction set", seg.ID),
 		})
 	}
@@ -706,7 +827,79 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 				Message:   "Transaction set encountered outside GS..GE functional group",
 			})
 		} else {
+			gs01 := strings.TrimSpace(grp.GS01)
+			gs02 := strings.TrimSpace(grp.GS02)
+			gs03 := strings.TrimSpace(grp.GS03)
+			gs04 := strings.TrimSpace(grp.GS04)
+			gs05 := strings.TrimSpace(grp.GS05)
 			gs06 := strings.TrimSpace(grp.GS06)
+			gs07 := strings.TrimSpace(grp.GS07)
+			gs08 := strings.TrimSpace(grp.GS08)
+
+			if len(gs01) != 2 {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 1, BadVal: grp.GS01,
+					Code: "ERR_GS01_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS01 functional ID code %q must be 2 characters", grp.GS01),
+				})
+			}
+			if len(gs02) < 2 || len(gs02) > 15 {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 2, BadVal: grp.GS02,
+					Code: "ERR_GS02_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS02 application sender code %q must be 2-15 characters", grp.GS02),
+				})
+			}
+			if len(gs03) < 2 || len(gs03) > 15 {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 3, BadVal: grp.GS03,
+					Code: "ERR_GS03_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS03 application receiver code %q must be 2-15 characters", grp.GS03),
+				})
+			}
+			if !isValidYYYYMMDD(gs04) && !isValidYYMMDD(gs04) {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 4, BadVal: grp.GS04,
+					Code: "ERR_GS04_INVALID_DATE", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS04 functional group date %q must be valid CCYYMMDD/YYMMDD", grp.GS04),
+				})
+			}
+			if !isValidGSTime(gs05) {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 5, BadVal: grp.GS05,
+					Code: "ERR_GS05_INVALID_TIME", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS05 functional group time %q must be valid HHMM[SS[DD]]", grp.GS05),
+				})
+			}
+			if len(gs06) == 0 || len(gs06) > 9 || !isAllDigits(gs06) {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 6, BadVal: grp.GS06,
+					Code: "ERR_GS06_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS06 group control number %q must be 1-9 digits", grp.GS06),
+				})
+			}
+			if gs07 != "X" && gs07 != "T" {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 7, BadVal: grp.GS07,
+					Code: "ERR_GS07_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS07 responsible agency code %q must be 'X' or 'T'", grp.GS07),
+				})
+			}
+			if len(gs08) < 1 || len(gs08) > 12 {
+				gIssues = append(gIssues, Issue{
+					SegmentID: "GS", ElementPos: 8, BadVal: grp.GS08,
+					Code: "ERR_GS08_INVALID", Severity: "error", Category: "syntax",
+					Scope: "group", GroupIdx: gIdx, AK9Code: "2",
+					Message: fmt.Sprintf("GS08 version/release code %q must be 1-12 characters", grp.GS08),
+				})
+			}
 			if gs06 != "" && seenGS06[gs06] {
 				gIssues = append(gIssues, Issue{
 					SegmentID:  "GS",
@@ -776,6 +969,7 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 				Category:  "syntax",
 				Scope:     "group",
 				GroupIdx:  gIdx,
+				AK9Code:   "2",
 				Message:   fmt.Sprintf("Unexpected segment %q inside GS..GE outside ST..SE", seg.ID),
 			})
 		}

@@ -175,6 +175,7 @@ type HLNode struct {
 	Orphaned   bool      `json:"orphaned,omitempty"`
 	Children   []*HLNode `json:"children,omitempty"`
 	Details    []Segment `json:"-"`
+	depth      int
 }
 
 // HLTree holds the reconstructed 856 hierarchy and any orphaned nodes.
