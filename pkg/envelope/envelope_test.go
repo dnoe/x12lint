@@ -584,3 +584,60 @@ func TestCTT02HashAndInPlaceRedaction(t *testing.T) {
 		t.Fatalf("redacted payload failed Parse/Validate: err=%v issues=%+v", err, Validate(icRed))
 	}
 }
+
+func TestValidateDetailedPopulatesSetHLTrees(t *testing.T) {
+	ic856, err := Parse([]byte(valid856))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep856 := ValidateDetailed(ic856)
+	if len(rep856.SetHLTrees) != 1 || len(rep856.SetHLTrees[0]) != 1 || rep856.SetHLTrees[0][0] == nil {
+		t.Fatalf("expected non-nil SetHLTrees[0][0] for 856, got %+v", rep856.SetHLTrees)
+	}
+	if got := len(rep856.SetHLTrees[0][0].Order); got != 5 {
+		t.Fatalf("expected 5 HL nodes in SetHLTrees[0][0], got %d", got)
+	}
+	if ascii := RenderHLTreeASCII(&ic856.Groups[0].TransactionSets[0], rep856.SetHLTrees[0][0]); !strings.Contains(ascii, "Shipment") {
+		t.Fatalf("expected valid ASCII tree from cached SetHLTrees, got %q", ascii)
+	}
+
+	raw850 := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000001*0*P*>~GS*PO*ACME*TARGET*20261208*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO-1**20261208~PO1*1*1*EA*1.00~CTT*1~SE*5*0001~GE*1*1~IEA*1*000000001~"
+	ic850, err := Parse([]byte(raw850))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep850 := ValidateDetailed(ic850)
+	if len(rep850.SetHLTrees) != 1 || len(rep850.SetHLTrees[0]) != 1 || rep850.SetHLTrees[0][0] != nil {
+		t.Fatalf("expected nil SetHLTrees[0][0] for 850, got %+v", rep850.SetHLTrees)
+	}
+}
+
+func BenchmarkRedactUntouchedSegments(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString("ISA*00*          *00*          *ZZ*ACMESUPPLIER   *01*006949550      *261208*2145*U*00401*000000842*0*P*>~")
+	sb.WriteString("GS*SH*ACMESUPPLIER*006949550*20261208*2145*842*X*004010~")
+	sb.WriteString("ST*856*0001~BSN*00*ASN-90412*20261208*2145*0001~HL*1**S~TD5*B*2*FEDX*M*FEDEX GROUND~DTM*011*20261208~")
+	hlID := 2
+	for i := 0; i < 200; i++ {
+		sb.WriteString("HL*" + strconv.Itoa(hlID) + "*1*I~")
+		sb.WriteString("LIN**UP*012345678905*VP*SKU-4410~")
+		sb.WriteString("SN1**24*EA~")
+		sb.WriteString("DTM*011*20261208~")
+		hlID++
+	}
+	sb.WriteString("CTT*" + strconv.Itoa(hlID-1) + "~SE*" + strconv.Itoa(5+200*4+2) + "*0001~GE*1*842~IEA*1*000000842~")
+	payload := []byte(sb.String())
+
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		red, err := Redact(payload)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(red) != len(payload) {
+			b.Fatal("length mismatch")
+		}
+	}
+}

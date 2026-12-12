@@ -2,7 +2,6 @@ package envelope
 
 import (
 	"bytes"
-	"strings"
 )
 
 // RedactOptions customizes PII and commercial redaction behavior.
@@ -34,6 +33,7 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 		pos++
 	}
 
+	spansBuf := make([][2]int, 0, 32)
 	for pos < len(out) {
 		delims, _, err := ExtractDelimiters(out[pos:])
 		if err != nil {
@@ -61,14 +61,23 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 				continue
 			}
 
-			spans := splitElemSpans(out, tStart, tEnd, elemSep)
-			segID := string(out[spans[0][0]:spans[0][1]])
-			if !opts.KeepSegments[segID] {
-				redactSegmentSpans(out, spans, segID, compSep, repSep)
+			idEnd := tEnd
+			if sep := bytes.IndexByte(out[tStart:tEnd], elemSep); sep >= 0 {
+				idEnd = tStart + sep
 			}
-			if segID == "IEA" {
+			segIDBytes := out[tStart:idEnd]
+			if len(segIDBytes) == 3 && segIDBytes[0] == 'I' && segIDBytes[1] == 'E' && segIDBytes[2] == 'A' {
 				break
 			}
+			if !needsRedaction(segIDBytes) {
+				continue
+			}
+			if len(opts.KeepSegments) > 0 && opts.KeepSegments[string(segIDBytes)] {
+				continue
+			}
+
+			spansBuf = splitElemSpansInto(spansBuf, out, tStart, tEnd, elemSep)
+			redactSegmentSpans(out, spansBuf, string(segIDBytes), compSep, repSep)
 		}
 
 		for pos < len(out) && (out[pos] == '\r' || out[pos] == '\n') {
@@ -82,24 +91,43 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 	return out, nil
 }
 
-func splitElemSpans(buf []byte, start, end int, elemSep byte) [][2]int {
-	var spans [][2]int
+func needsRedaction(id []byte) bool {
+	switch len(id) {
+	case 2:
+		switch string(id) {
+		case "GS", "N1", "N2", "N3", "N4", "K1", "N9", "B2", "L3", "L1":
+			return true
+		}
+	case 3:
+		switch string(id) {
+		case "ISA", "PER", "G61", "NTE", "MSG", "G69", "PID", "REF", "MAN",
+			"BEG", "BAK", "BIG", "BSN", "PRF", "W05", "W06", "OID", "B10",
+			"L11", "MS1", "PO1", "IT1", "CTP", "TDS", "SAC", "AMT", "TXI":
+			return true
+		}
+	}
+	return false
+}
+
+func splitElemSpansInto(dst [][2]int, buf []byte, start, end int, elemSep byte) [][2]int {
+	dst = dst[:0]
 	cur := start
 	for i := start; i < end; i++ {
 		if buf[i] == elemSep {
-			spans = append(spans, [2]int{cur, i})
+			dst = append(dst, [2]int{cur, i})
 			cur = i + 1
 		}
 	}
-	spans = append(spans, [2]int{cur, end})
-	return spans
+	dst = append(dst, [2]int{cur, end})
+	return dst
 }
 
-func spanText(buf []byte, spans [][2]int, idx int) string {
+func spanEquals(buf []byte, spans [][2]int, idx int, want string) bool {
 	if idx < 0 || idx >= len(spans) {
-		return ""
+		return false
 	}
-	return strings.TrimSpace(string(buf[spans[idx][0]:spans[idx][1]]))
+	b := bytes.TrimSpace(buf[spans[idx][0]:spans[idx][1]])
+	return len(b) == len(want) && string(b) == want
 }
 
 func redactSegmentSpans(buf []byte, spans [][2]int, segID string, compSep, repSep byte) {
@@ -148,11 +176,11 @@ func redactSegmentSpans(buf []byte, spans [][2]int, segID string, compSep, repSe
 		redactSpan(buf, spans, 3, 'X', compSep, repSep)
 		redactCompositeValuesSpan(buf, spans, 7, '9', compSep, repSep)
 	case "MAN":
-		if spanText(buf, spans, 1) == "CP" {
+		if spanEquals(buf, spans, 1, "CP") {
 			redactSpan(buf, spans, 2, '9', compSep, repSep)
 			redactSpan(buf, spans, 3, '9', compSep, repSep)
 		}
-		if spanText(buf, spans, 4) == "CP" {
+		if spanEquals(buf, spans, 4, "CP") {
 			redactSpan(buf, spans, 5, '9', compSep, repSep)
 			redactSpan(buf, spans, 6, '9', compSep, repSep)
 		}

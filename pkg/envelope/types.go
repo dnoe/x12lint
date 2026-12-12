@@ -136,6 +136,7 @@ type ValidationReport struct {
 	InterchangeIssues []Issue
 	GroupIssues       [][]Issue   // indexed by [groupIdx]
 	SetIssues         [][][]Issue // indexed by [groupIdx][setIdx]
+	SetHLTrees        [][]*HLTree // indexed by [groupIdx][setIdx]; non-nil when BuildHLTree ran
 }
 
 // All returns every diagnostic in a flat slice preserving interchange -> group -> set order.

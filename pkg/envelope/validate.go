@@ -810,6 +810,7 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 
 	rep.GroupIssues = make([][]Issue, len(ic.Groups))
 	rep.SetIssues = make([][][]Issue, len(ic.Groups))
+	rep.SetHLTrees = make([][]*HLTree, len(ic.Groups))
 	seenGS06 := make(map[string]bool, len(ic.Groups))
 
 	for gIdx := range ic.Groups {
@@ -977,11 +978,12 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 
 		rep.GroupIssues[gIdx] = gIssues
 		rep.SetIssues[gIdx] = make([][]Issue, len(grp.TransactionSets))
+		rep.SetHLTrees[gIdx] = make([]*HLTree, len(grp.TransactionSets))
 		seenST02 := make(map[string]bool, len(grp.TransactionSets))
 
 		for sIdx := range grp.TransactionSets {
 			ts := &grp.TransactionSets[sIdx]
-			rep.SetIssues[gIdx][sIdx] = validateTransactionSetWithContext(ts, grp, gIdx, sIdx, seenST02)
+			rep.SetIssues[gIdx][sIdx], rep.SetHLTrees[gIdx][sIdx] = validateTransactionSetWithContext(ts, grp, gIdx, sIdx, seenST02)
 		}
 	}
 
@@ -990,13 +992,14 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 
 // ValidateTransactionSet validates a single ST..SE transaction set.
 func ValidateTransactionSet(ts *TransactionSet) []Issue {
-	return validateTransactionSetWithContext(ts, nil, 0, 0, nil)
+	issues, _ := validateTransactionSetWithContext(ts, nil, 0, 0, nil)
+	return issues
 }
 
-func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup, gIdx, sIdx int, seenST02 map[string]bool) []Issue {
+func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup, gIdx, sIdx int, seenST02 map[string]bool) ([]Issue, *HLTree) {
 	var issues []Issue
 	if ts == nil {
-		return issues
+		return issues, nil
 	}
 
 	add := func(iss Issue) {
@@ -1040,7 +1043,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 	}
 
 	var hlCount, po1Count, it1Count int
-	hashTotal := new(big.Rat)
+	var hashTotal *big.Rat
 	hasHashQty := false
 	addHashQty := func(raw string) {
 		s := strings.TrimSpace(raw)
@@ -1048,6 +1051,9 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			return
 		}
 		if r, ok := new(big.Rat).SetString(s); ok {
+			if hashTotal == nil {
+				hashTotal = new(big.Rat)
+			}
 			hashTotal.Add(hashTotal, r)
 			hasHashQty = true
 		}
@@ -1135,6 +1141,10 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			if ctt02 := strings.TrimSpace(seg.Elem(2)); ctt02 != "" && (ts.ST01 == "850" || ts.ST01 == "855" || ts.ST01 == "810" || ts.ST01 == "856") {
 				declHash, ok := new(big.Rat).SetString(ctt02)
 				if !ok || (hasHashQty && declHash.Cmp(hashTotal) != 0) {
+					sumStr := "0.00"
+					if hashTotal != nil {
+						sumStr = hashTotal.FloatString(2)
+					}
 					add(Issue{
 						SegmentPos: seg.PosInSet,
 						SegmentID:  "CTT",
@@ -1146,15 +1156,17 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 						Code:       "WARN_CTT02_HASH_MISMATCH",
 						Severity:   "warning",
 						Category:   "business",
-						Message:    fmt.Sprintf("Seg #%d (CTT02): Declared hash total %q does not match summed line quantities (%s)", seg.PosInSet, ctt02, hashTotal.FloatString(2)),
+						Message:    fmt.Sprintf("Seg #%d (CTT02): Declared hash total %q does not match summed line quantities (%s)", seg.PosInSet, ctt02, sumStr),
 					})
 				}
 			}
 		}
 	}
 
+	var hlTree *HLTree
 	if ts.ST01 == "856" || hlCount > 0 {
-		_, hlIssues := BuildHLTree(ts)
+		var hlIssues []Issue
+		hlTree, hlIssues = BuildHLTree(ts)
 		for _, hi := range hlIssues {
 			add(hi)
 		}
@@ -1172,7 +1184,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			Category:   "syntax",
 			Message:    fmt.Sprintf("Missing SE trailer segment for ST*%s*%s", ts.ST01, ts.ST02),
 		})
-		return issues
+		return issues, hlTree
 	}
 
 	actualSegs := len(ts.Segments)
@@ -1205,7 +1217,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 		})
 	}
 
-	return issues
+	return issues, hlTree
 }
 
 // HasErrors reports whether any issue has Severity == "error".
