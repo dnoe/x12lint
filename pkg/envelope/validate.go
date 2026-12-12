@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -1039,6 +1040,18 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 	}
 
 	var hlCount, po1Count, it1Count int
+	hashTotal := new(big.Rat)
+	hasHashQty := false
+	addHashQty := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		if r, ok := new(big.Rat).SetString(s); ok {
+			hashTotal.Add(hashTotal, r)
+			hasHashQty = true
+		}
+	}
 	for _, seg := range ts.Segments {
 		if !isValidSegmentID(seg.ID) {
 			add(Issue{
@@ -1058,8 +1071,18 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			hlCount++
 		case "PO1":
 			po1Count++
+			if ts.ST01 == "850" || ts.ST01 == "855" {
+				addHashQty(seg.Elem(2))
+			}
 		case "IT1":
 			it1Count++
+			if ts.ST01 == "810" {
+				addHashQty(seg.Elem(2))
+			}
+		case "SN1":
+			if ts.ST01 == "856" {
+				addHashQty(seg.Elem(2))
+			}
 		case "MAN":
 			if seg.Elem(1) == "GM" {
 				res := VerifySSCC18(seg.Elem(2))
@@ -1106,6 +1129,24 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 						Severity:   "error",
 						Category:   "business",
 						Message:    fmt.Sprintf("Seg #%d (CTT01): Declared count %q, expected %d", seg.PosInSet, ctt01, expected),
+					})
+				}
+			}
+			if ctt02 := strings.TrimSpace(seg.Elem(2)); ctt02 != "" && (ts.ST01 == "850" || ts.ST01 == "855" || ts.ST01 == "810" || ts.ST01 == "856") {
+				declHash, ok := new(big.Rat).SetString(ctt02)
+				if !ok || (hasHashQty && declHash.Cmp(hashTotal) != 0) {
+					add(Issue{
+						SegmentPos: seg.PosInSet,
+						SegmentID:  "CTT",
+						ElementPos: 2,
+						ElemRef:    "347",
+						AK3Code:    "8",
+						AK4Code:    "7",
+						BadVal:     ctt02,
+						Code:       "WARN_CTT02_HASH_MISMATCH",
+						Severity:   "warning",
+						Category:   "business",
+						Message:    fmt.Sprintf("Seg #%d (CTT02): Declared hash total %q does not match summed line quantities (%s)", seg.PosInSet, ctt02, hashTotal.FloatString(2)),
 					})
 				}
 			}

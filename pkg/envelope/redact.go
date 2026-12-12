@@ -18,151 +18,258 @@ func Redact(raw []byte) ([]byte, error) {
 	return RedactWithOptions(raw, RedactOptions{})
 }
 
-// RedactWithOptions scrubs sensitive fields using opts across one or more interchanges.
+// RedactWithOptions scrubs sensitive fields using opts across one or more interchanges
+// by mutating a copy of raw in place, guaranteeing exact byte-length and delimiter preservation.
 func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
-	ics, err := ParseAll(raw)
-	if err != nil {
+	if _, err := ParseAll(raw); err != nil {
 		return nil, err
 	}
 
-	var out bytes.Buffer
-	out.Grow(len(raw))
+	out := append([]byte(nil), raw...)
+	pos := 0
+	if len(out) >= 3 && out[0] == 0xEF && out[1] == 0xBB && out[2] == 0xBF {
+		pos = 3
+	}
+	for pos < len(out) && (out[pos] == '\r' || out[pos] == '\n') {
+		pos++
+	}
 
-	for icIdx, ic := range ics {
-		elemSep := ic.Delimiters.Element
-		term := ic.Delimiters.Segment
+	for pos < len(out) {
+		delims, _, err := ExtractDelimiters(out[pos:])
+		if err != nil {
+			break
+		}
+		elemSep := delims.Element
+		compSep := delims.Component
+		repSep := delims.Repetition
+		term := delims.Segment
 
-		hadLF := bytes.Contains(raw, []byte{term, '\n'}) && term != '\n'
-		hadCRLF := bytes.Contains(raw, []byte{term, '\r', '\n'}) && term != '\n' && term != '\r'
-
-		for i, seg := range ic.RawSegments {
-			elems := make([]string, len(seg.Elements))
-			copy(elems, seg.Elements)
-
-			if !opts.KeepSegments[seg.ID] {
-				switch seg.ID {
-				case "ISA":
-					redactElem(elems, 2, 'X')
-					redactElem(elems, 4, 'X')
-					redactElem(elems, 6, 'X')
-					redactElem(elems, 8, 'X')
-				case "GS":
-					redactElem(elems, 2, 'X')
-					redactElem(elems, 3, 'X')
-				case "N1":
-					redactElem(elems, 2, 'X')
-					redactElem(elems, 4, '9')
-				case "N2", "N3":
-					for idx := 1; idx < len(elems); idx++ {
-						redactElem(elems, idx, 'X')
-					}
-				case "N4":
-					redactElem(elems, 1, 'X')
-					redactElem(elems, 3, '9')
-				case "PER":
-					redactElem(elems, 2, 'X')
-					for idx := 4; idx <= 8 && idx < len(elems); idx += 2 {
-						redactElem(elems, idx, '9')
-					}
-					redactElem(elems, 9, 'X')
-				case "G61":
-					redactElem(elems, 2, 'X')
-					redactElem(elems, 4, '9')
-					redactElem(elems, 5, 'X')
-				case "NTE":
-					redactElem(elems, 2, 'X')
-				case "MSG", "G69":
-					redactElem(elems, 1, 'X')
-				case "PID":
-					redactElem(elems, 5, 'X')
-				case "REF", "N9":
-					redactElem(elems, 2, '9')
-					redactElem(elems, 3, 'X')
-				case "L11":
-					redactElem(elems, 1, '9')
-					redactElem(elems, 3, 'X')
-				case "MS1":
-					redactElem(elems, 1, 'X')
-					redactElem(elems, 4, '9')
-					redactElem(elems, 5, '9')
-				case "PO1", "IT1":
-					redactNumericPreserveDecimal(elems, 4)
-				case "CTP":
-					redactNumericPreserveDecimal(elems, 3)
-					redactNumericPreserveDecimal(elems, 7)
-				case "TDS":
-					for idx := 1; idx < len(elems); idx++ {
-						redactNumericPreserveDecimal(elems, idx)
-					}
-				case "SAC":
-					redactNumericPreserveDecimal(elems, 5)
-					redactNumericPreserveDecimal(elems, 7)
-					redactNumericPreserveDecimal(elems, 8)
-					redactElem(elems, 15, 'X')
-				case "AMT":
-					redactNumericPreserveDecimal(elems, 2)
-				case "TXI":
-					redactNumericPreserveDecimal(elems, 2)
-					redactElem(elems, 9, '9')
-				case "L3":
-					redactNumericPreserveDecimal(elems, 5)
-					redactNumericPreserveDecimal(elems, 7)
-					redactNumericPreserveDecimal(elems, 8)
-				case "L1":
-					redactNumericPreserveDecimal(elems, 2)
-					redactNumericPreserveDecimal(elems, 4)
-					redactNumericPreserveDecimal(elems, 5)
-					redactNumericPreserveDecimal(elems, 6)
-					redactElem(elems, 12, 'X')
-				}
+		for pos < len(out) {
+			idx := bytes.IndexByte(out[pos:], term)
+			var sliceEnd, nextPos int
+			if idx < 0 {
+				sliceEnd = len(out)
+				nextPos = len(out)
+			} else {
+				sliceEnd = pos + idx
+				nextPos = pos + idx + 1
 			}
 
-			out.WriteString(strings.Join(elems, string(elemSep)))
-			out.WriteByte(term)
-			isVeryLast := icIdx == len(ics)-1 && i == len(ic.RawSegments)-1
-			if !isVeryLast || bytes.HasSuffix(bytes.TrimRight(raw, "\r\n"), []byte{term}) {
-				if hadCRLF {
-					out.WriteString("\r\n")
-				} else if hadLF {
-					out.WriteByte('\n')
-				}
+			tStart, tEnd := trimSegmentNoiseBounds(out, pos, sliceEnd, term)
+			pos = nextPos
+			if tStart >= tEnd {
+				continue
+			}
+
+			spans := splitElemSpans(out, tStart, tEnd, elemSep)
+			segID := string(out[spans[0][0]:spans[0][1]])
+			if !opts.KeepSegments[segID] {
+				redactSegmentSpans(out, spans, segID, compSep, repSep)
+			}
+			if segID == "IEA" {
+				break
 			}
 		}
+
+		for pos < len(out) && (out[pos] == '\r' || out[pos] == '\n') {
+			pos++
+		}
+		if pos+3 > len(out) || out[pos] != 'I' || out[pos+1] != 'S' || out[pos+2] != 'A' {
+			break
+		}
 	}
-	return out.Bytes(), nil
+
+	return out, nil
 }
 
-func redactElem(elems []string, idx int, mask byte) {
-	if idx <= 0 || idx >= len(elems) || elems[idx] == "" {
+func splitElemSpans(buf []byte, start, end int, elemSep byte) [][2]int {
+	var spans [][2]int
+	cur := start
+	for i := start; i < end; i++ {
+		if buf[i] == elemSep {
+			spans = append(spans, [2]int{cur, i})
+			cur = i + 1
+		}
+	}
+	spans = append(spans, [2]int{cur, end})
+	return spans
+}
+
+func spanText(buf []byte, spans [][2]int, idx int) string {
+	if idx < 0 || idx >= len(spans) {
+		return ""
+	}
+	return strings.TrimSpace(string(buf[spans[idx][0]:spans[idx][1]]))
+}
+
+func redactSegmentSpans(buf []byte, spans [][2]int, segID string, compSep, repSep byte) {
+	switch segID {
+	case "ISA":
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+		redactSpan(buf, spans, 4, 'X', compSep, repSep)
+		redactSpan(buf, spans, 6, 'X', compSep, repSep)
+		redactSpan(buf, spans, 8, 'X', compSep, repSep)
+	case "GS":
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+		redactSpan(buf, spans, 3, 'X', compSep, repSep)
+	case "N1":
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "N2", "N3":
+		for idx := 1; idx < len(spans); idx++ {
+			redactSpan(buf, spans, idx, 'X', compSep, repSep)
+		}
+	case "N4":
+		redactSpan(buf, spans, 1, 'X', compSep, repSep)
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+	case "PER":
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+		for idx := 4; idx <= 8 && idx < len(spans); idx += 2 {
+			redactSpan(buf, spans, idx, '9', compSep, repSep)
+		}
+		redactSpan(buf, spans, 9, 'X', compSep, repSep)
+	case "G61":
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+		redactSpan(buf, spans, 5, 'X', compSep, repSep)
+	case "NTE", "K1":
+		redactSpan(buf, spans, 1, 'X', compSep, repSep)
+		redactSpan(buf, spans, 2, 'X', compSep, repSep)
+	case "MSG", "G69":
+		redactSpan(buf, spans, 1, 'X', compSep, repSep)
+	case "PID":
+		redactSpan(buf, spans, 5, 'X', compSep, repSep)
+	case "REF":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 3, 'X', compSep, repSep)
+		redactCompositeValuesSpan(buf, spans, 4, '9', compSep, repSep)
+	case "N9":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 3, 'X', compSep, repSep)
+		redactCompositeValuesSpan(buf, spans, 7, '9', compSep, repSep)
+	case "MAN":
+		if spanText(buf, spans, 1) == "CP" {
+			redactSpan(buf, spans, 2, '9', compSep, repSep)
+			redactSpan(buf, spans, 3, '9', compSep, repSep)
+		}
+		if spanText(buf, spans, 4) == "CP" {
+			redactSpan(buf, spans, 5, '9', compSep, repSep)
+			redactSpan(buf, spans, 6, '9', compSep, repSep)
+		}
+	case "BEG", "BAK":
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+	case "BIG":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "BSN":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+	case "PRF":
+		redactSpan(buf, spans, 1, '9', compSep, repSep)
+	case "W05":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+	case "W06":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+		redactSpan(buf, spans, 5, '9', compSep, repSep)
+		redactSpan(buf, spans, 6, '9', compSep, repSep)
+	case "B2":
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "OID", "B10":
+		redactSpan(buf, spans, 1, '9', compSep, repSep)
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+	case "L11":
+		redactSpan(buf, spans, 1, '9', compSep, repSep)
+		redactSpan(buf, spans, 3, 'X', compSep, repSep)
+	case "MS1":
+		redactSpan(buf, spans, 1, 'X', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+		redactSpan(buf, spans, 5, '9', compSep, repSep)
+	case "PO1", "IT1":
+		redactNumericSpan(buf, spans, 4, compSep, repSep)
+	case "CTP":
+		redactNumericSpan(buf, spans, 3, compSep, repSep)
+		redactNumericSpan(buf, spans, 7, compSep, repSep)
+	case "TDS":
+		for idx := 1; idx < len(spans); idx++ {
+			redactNumericSpan(buf, spans, idx, compSep, repSep)
+		}
+	case "SAC":
+		redactNumericSpan(buf, spans, 5, compSep, repSep)
+		redactNumericSpan(buf, spans, 7, compSep, repSep)
+		redactNumericSpan(buf, spans, 8, compSep, repSep)
+		redactSpan(buf, spans, 15, 'X', compSep, repSep)
+	case "AMT", "TXI":
+		redactNumericSpan(buf, spans, 2, compSep, repSep)
+		if segID == "TXI" {
+			redactSpan(buf, spans, 9, '9', compSep, repSep)
+		}
+	case "L3":
+		redactNumericSpan(buf, spans, 5, compSep, repSep)
+		redactNumericSpan(buf, spans, 7, compSep, repSep)
+		redactNumericSpan(buf, spans, 8, compSep, repSep)
+	case "L1":
+		redactNumericSpan(buf, spans, 2, compSep, repSep)
+		redactNumericSpan(buf, spans, 4, compSep, repSep)
+		redactNumericSpan(buf, spans, 5, compSep, repSep)
+		redactNumericSpan(buf, spans, 6, compSep, repSep)
+		redactSpan(buf, spans, 12, 'X', compSep, repSep)
+	}
+}
+
+func redactSpan(buf []byte, spans [][2]int, idx int, mask, compSep, repSep byte) {
+	if idx <= 0 || idx >= len(spans) {
 		return
 	}
-	buf := make([]byte, len(elems[idx]))
-	for i := 0; i < len(elems[idx]); i++ {
-		c := elems[idx][i]
-		if c == ' ' || c == '-' {
-			buf[i] = c
-		} else {
+	s, e := spans[idx][0], spans[idx][1]
+	for i := s; i < e; i++ {
+		c := buf[i]
+		if c == ' ' || c == '-' || (compSep != 0 && c == compSep) || (repSep != 0 && c == repSep) {
+			continue
+		}
+		buf[i] = mask
+	}
+}
+
+func redactNumericSpan(buf []byte, spans [][2]int, idx int, compSep, repSep byte) {
+	if idx <= 0 || idx >= len(spans) {
+		return
+	}
+	s, e := spans[idx][0], spans[idx][1]
+	for i := s; i < e; i++ {
+		c := buf[i]
+		if c == '.' || c == '-' || (compSep != 0 && c == compSep) || (repSep != 0 && c == repSep) {
+			continue
+		}
+		buf[i] = '1'
+	}
+}
+
+func redactCompositeValuesSpan(buf []byte, spans [][2]int, idx int, mask, compSep, repSep byte) {
+	if idx <= 0 || idx >= len(spans) {
+		return
+	}
+	s, e := spans[idx][0], spans[idx][1]
+	if s >= e {
+		return
+	}
+	if compSep == 0 || bytes.IndexByte(buf[s:e], compSep) < 0 {
+		redactSpan(buf, spans, idx, mask, compSep, repSep)
+		return
+	}
+	compIdx := 0
+	for i := s; i < e; i++ {
+		c := buf[i]
+		if repSep != 0 && c == repSep {
+			compIdx = 0
+			continue
+		}
+		if c == compSep {
+			compIdx++
+			continue
+		}
+		if compIdx%2 == 1 && c != ' ' && c != '-' {
 			buf[i] = mask
 		}
 	}
-	elems[idx] = string(buf)
-}
-
-func redactNumericPreserveDecimal(elems []string, idx int) {
-	if idx <= 0 || idx >= len(elems) || elems[idx] == "" {
-		return
-	}
-	buf := make([]byte, len(elems[idx]))
-	for i := 0; i < len(elems[idx]); i++ {
-		c := elems[idx][i]
-		switch {
-		case c >= '0' && c <= '9':
-			buf[i] = '1'
-		case c == '.' || c == '-':
-			buf[i] = c
-		default:
-			buf[i] = '1'
-		}
-	}
-	elems[idx] = string(buf)
 }

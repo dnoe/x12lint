@@ -518,3 +518,69 @@ func TestNIT630AndNIT631EnvelopeHardening(t *testing.T) {
 		}
 	}
 }
+
+func TestCTT02HashAndInPlaceRedaction(t *testing.T) {
+	// 1. CTT02 hash total verification on 850 (match vs mismatch)
+	isa := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000777*0*P*>~"
+	ok850 := isa + "GS*PO*ACME*TARGET*20261208*1200*1*X*005010~ST*850*0001~BEG*00*NE*PO-SECRET-99**20261208~PO1*1*10.5*EA*2.00~PO1*2*4.5*EA*3.00~CTT*2*15~SE*6*0001~GE*1*1~IEA*1*000000777~\n"
+	icOK, err := Parse([]byte(ok850))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iss := range Validate(icOK) {
+		if iss.Code == "WARN_CTT02_HASH_MISMATCH" {
+			t.Fatalf("unexpected CTT02 warning on exact match 15: %+v", iss)
+		}
+	}
+
+	badCTT := strings.Replace(ok850, "CTT*2*15~", "CTT*2*99~", 1)
+	icBad, _ := Parse([]byte(badCTT))
+	foundCTT02 := false
+	for _, iss := range Validate(icBad) {
+		if iss.Code == "WARN_CTT02_HASH_MISMATCH" {
+			foundCTT02 = true
+		}
+	}
+	if !foundCTT02 {
+		t.Fatal("expected WARN_CTT02_HASH_MISMATCH")
+	}
+
+	// 2. Single-line X12 with single trailing '\n': byte length & terminators must stay identical, no mid-stream '\n' inserted.
+	// Also verifies delimiter preservation on REF04/N907 composites & MAN*CP, K1, BEG03 scrubbing.
+	streamWithLF := isa +
+		"GS*PO*ACME*TARGET*20261208*1200*1*X*005010~" +
+		"ST*850*0001~BEG*00*NE*PO-SECRET-99**20261208~" +
+		"REF*BM*BOL-SECRET*DESC*01>PRIVVALUE1^02>PRIVVALUE2~" +
+		"N9*CN*CARRIERREF*NOTES****Z0>SECRET99~" +
+		"K1*FREE TEXT SECRET 1*FREE TEXT SECRET 2~" +
+		"PO1*1*10*EA*2.00~" +
+		"MAN*CP*CARRIERPKG123*SUB99~" +
+		"CTT*1*10~SE*9*0001~GE*1*1~IEA*1*000000777~\n"
+
+	red, err := Redact([]byte(streamWithLF))
+	if err != nil {
+		t.Fatalf("Redact streamWithLF failed: %v", err)
+	}
+	if len(red) != len(streamWithLF) {
+		t.Fatalf("expected exact byte length %d, got %d:\n%s", len(streamWithLF), len(red), string(red))
+	}
+	if strings.Count(string(red), "\n") != 1 {
+		t.Fatalf("expected exactly 1 trailing LF (no inserted mid-stream LFs), got:\n%q", string(red))
+	}
+	out := string(red)
+	for _, leak := range []string{"PO-SECRET-99", "BOL-SECRET", "PRIVVALUE1", "PRIVVALUE2", "CARRIERREF", "SECRET99", "FREE TEXT SECRET", "CARRIERPKG123"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("redacted output leaked %q:\n%s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "REF*BM*999-999999*XXXX*01>9999999999^02>9999999999~") {
+		t.Fatalf("expected REF04 composite qualifiers and delimiters '>' '^' preserved:\n%s", out)
+	}
+	if !strings.Contains(out, "N9*CN*9999999999*XXXXX****Z0>99999999~") {
+		t.Fatalf("expected N907 composite qualifier and '>' preserved:\n%s", out)
+	}
+	icRed, err := Parse(red)
+	if err != nil || HasErrors(Validate(icRed)) {
+		t.Fatalf("redacted payload failed Parse/Validate: err=%v issues=%+v", err, Validate(icRed))
+	}
+}

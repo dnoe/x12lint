@@ -126,6 +126,8 @@ func TestMCPStdioServer(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"x12_check_envelope","arguments":{"x12":` + jsonString(sampleValid856) + `}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"x12_parse_to_json","arguments":{"x12":` + jsonString(sampleValid856) + `}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
+		`{invalid_json`,
 	}, "\n") + "\n"
 
 	var out, errBuf bytes.Buffer
@@ -134,14 +136,20 @@ func TestMCPStdioServer(t *testing.T) {
 		t.Fatalf("mcp exited %d: %s", code, errBuf.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	if len(lines) != 6 {
+		t.Fatalf("expected 6 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
 	}
 	if !strings.Contains(lines[2], `"ok": true`) && !strings.Contains(lines[2], `\"ok\": true`) {
 		t.Fatalf("expected ok:true from x12_check_envelope: %s", lines[2])
 	}
 	if !strings.Contains(lines[3], "https://x12hook.dev") {
 		t.Fatalf("expected sandbox key prompt with x12hook.dev: %s", lines[3])
+	}
+	if !strings.Contains(lines[4], `"id":5`) || !strings.Contains(lines[4], `"result":{}`) {
+		t.Fatalf("expected ping empty result response, got: %s", lines[4])
+	}
+	if !strings.Contains(lines[5], `"id":null`) || !strings.Contains(lines[5], `-32700`) {
+		t.Fatalf("expected parse error with id:null and -32700, got: %s", lines[5])
 	}
 }
 

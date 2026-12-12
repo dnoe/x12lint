@@ -424,6 +424,7 @@ func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int 
 		if err := json.Unmarshal(line, &req); err != nil {
 			_ = enc.Encode(rpcResponse{
 				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
 				Error:   &rpcError{Code: -32700, Message: "parse error"},
 			})
 			continue
@@ -443,6 +444,12 @@ func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int 
 
 func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 	switch req.Method {
+	case "ping":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{},
+		}
 	case "initialize":
 		return rpcResponse{
 			JSONRPC: "2.0",
