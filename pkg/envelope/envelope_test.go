@@ -192,7 +192,7 @@ func FuzzEnvelope(f *testing.F) {
 	f.Add([]byte(""))
 	f.Add([]byte("\xEF\xBB\xBFISA*00* *00* *ZZ*A*ZZ*B*261208*1200*U*00401*000000001*0*P*>~GS*PO*A*B*20261208*1200*1*X*004010~ST*850*0001~SE*2*0001~GE*1*1~IEA*1*000000001~"))
 
-		f.Fuzz(func(t *testing.T, data []byte) {
+	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 64*1024 {
 			return
 		}
@@ -262,7 +262,7 @@ func TestParseAllMultiInterchangeAndDetailedValidation(t *testing.T) {
 	setGood := "ST*850*0001~BEG*00*NE*PO-1**20261208~PO1*1*1*EA*1.00~CTT*1~SE*5*0001~"
 	setBadSE := "ST*850*0002~BEG*00*NE*PO-2**20261208~PO1*1*1*EA*1.00~CTT*1~SE*9*0002~"
 	ic1 := isa + "GS*PO*ACME*TARGET*20261208*1200*1*X*004010~" + setGood + setBadSE + "GE*2*1~IEA*1*000000777~"
-	ic2 := strings.Replace(isa+ "GS*PO*ACME*TARGET*20261208*1200*1*X*004010~"+setGood+"GE*1*1~IEA*1*000000777~", "000000777", "000000888", 2)
+	ic2 := strings.Replace(isa+"GS*PO*ACME*TARGET*20261208*1200*1*X*004010~"+setGood+"GE*1*1~IEA*1*000000777~", "000000777", "000000888", 2)
 
 	// Single Parse rejects merging second interchange into first
 	single, err := Parse([]byte(ic1 + ic2))
