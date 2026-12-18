@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	version = "0.3.1"
+	version = "0.3.6"
 	commit  = "dev"
 )
 
@@ -85,11 +85,43 @@ Usage:
   x12lint --version                       Print version`)
 }
 
-func readInput(args []string, stdin io.Reader) ([]byte, error) {
-	if len(args) == 0 || args[0] == "-" {
-		return io.ReadAll(io.LimitReader(stdin, 20<<20))
+const maxInputBytes = 20 << 20
+
+func readStreamLimited(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxInputBytes+1))
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(args[0])
+	if len(data) > maxInputBytes {
+		return nil, fmt.Errorf("input exceeds %d MiB limit", maxInputBytes>>20)
+	}
+	return data, nil
+}
+
+func readFileLimited(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() > maxInputBytes {
+		return nil, fmt.Errorf("%s exceeds %d MiB limit (%d bytes)", path, maxInputBytes>>20, fi.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readStreamLimited(f)
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("expected at most 1 input file, got %d", len(args))
+	}
+	if len(args) == 0 || args[0] == "-" {
+		return readStreamLimited(stdin)
+	}
+	return readFileLimited(args[0])
 }
 
 func writeOutput(outPath string, data []byte, stdout io.Writer) error {
@@ -132,55 +164,74 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	raw, err := readInput(fs.Args(), stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "read error: %v\n", err)
-		return 2
+	files := fs.Args()
+	if len(files) == 0 {
+		files = []string{"-"}
 	}
-	ics, err := envelope.ParseAll(raw)
-	if err != nil {
+	exitCode := 0
+	for _, path := range files {
+		var raw []byte
+		var err error
+		if path == "-" {
+			raw, err = readStreamLimited(stdin)
+		} else {
+			raw, err = readFileLimited(path)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "read error: %v\n", err)
+			return 2
+		}
+		ics, err := envelope.ParseAll(raw)
+		if err != nil {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{
+					"file":  path,
+					"ok":    false,
+					"error": err.Error(),
+				})
+			} else {
+				fmt.Fprintf(stderr, "ERROR (%s): %v\n", path, err)
+			}
+			exitCode = 1
+			continue
+		}
+		var issues []envelope.Issue
+		totalGroups := 0
+		totalBytes := 0
+		for _, ic := range ics {
+			issues = append(issues, envelope.Validate(ic)...)
+			totalGroups += len(ic.Groups)
+			totalBytes += ic.ByteLen
+		}
+		hasErr := envelope.HasErrors(issues)
 		if *jsonOut {
 			_ = json.NewEncoder(stdout).Encode(map[string]any{
-				"ok":    false,
-				"error": err.Error(),
+				"file":         path,
+				"ok":           !hasErr,
+				"delimiters":   ics[0].Delimiters,
+				"interchanges": len(ics),
+				"groups":       totalGroups,
+				"issues":       issues,
 			})
 		} else {
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
-		}
-		return 1
-	}
-	var issues []envelope.Issue
-	totalGroups := 0
-	totalBytes := 0
-	for _, ic := range ics {
-		issues = append(issues, envelope.Validate(ic)...)
-		totalGroups += len(ic.Groups)
-		totalBytes += ic.ByteLen
-	}
-	hasErr := envelope.HasErrors(issues)
-	if *jsonOut {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{
-			"ok":           !hasErr,
-			"delimiters":   ics[0].Delimiters,
-			"interchanges": len(ics),
-			"groups":       totalGroups,
-			"issues":       issues,
-		})
-	} else {
-		fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d bytes=%d\n",
-			ics[0].Delimiters.ElementStr, ics[0].Delimiters.CompStr, ics[0].Delimiters.SegStr, len(ics), totalGroups, totalBytes)
-		if len(issues) == 0 {
-			fmt.Fprintln(stdout, "OK: all envelope, trailer, CTT, HL, and SSCC-18 checks passed")
-		} else {
-			for _, iss := range issues {
-				fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+			if len(files) > 1 {
+				fmt.Fprintf(stdout, "==> %s <==\n", path)
+			}
+			fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d bytes=%d\n",
+				ics[0].Delimiters.ElementStr, ics[0].Delimiters.CompStr, ics[0].Delimiters.SegStr, len(ics), totalGroups, totalBytes)
+			if len(issues) == 0 {
+				fmt.Fprintln(stdout, "OK: all envelope, trailer, CTT, HL, and SSCC-18 checks passed")
+			} else {
+				for _, iss := range issues {
+					fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+				}
 			}
 		}
+		if hasErr {
+			exitCode = 1
+		}
 	}
-	if hasErr {
-		return 1
-	}
-	return 0
+	return exitCode
 }
 
 func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -189,28 +240,44 @@ func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	raw, err := readInput(fs.Args(), stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "read error: %v\n", err)
-		return 2
-	}
-	ics, err := envelope.ParseAll(raw)
-	if err != nil {
-		fmt.Fprintf(stderr, "parse error: %v\n", err)
-		return 1
+	files := fs.Args()
+	if len(files) == 0 {
+		files = []string{"-"}
 	}
 	hasErr := false
-	for _, ic := range ics {
-		for _, g := range ic.Groups {
-			for i := range g.TransactionSets {
-				ts := &g.TransactionSets[i]
-				tree, issues := envelope.BuildHLTree(ts)
-				fmt.Fprintf(stdout, "=== ST*%s*%s (%d bytes) ===\n", ts.ST01, ts.ST02, ts.ByteLen)
-				fmt.Fprintln(stdout, envelope.RenderHLTreeASCII(ts, tree))
-				for _, iss := range issues {
-					fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
-					if iss.Severity == "error" {
-						hasErr = true
+	for _, path := range files {
+		var raw []byte
+		var err error
+		if path == "-" {
+			raw, err = readStreamLimited(stdin)
+		} else {
+			raw, err = readFileLimited(path)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "read error: %v\n", err)
+			return 2
+		}
+		ics, err := envelope.ParseAll(raw)
+		if err != nil {
+			fmt.Fprintf(stderr, "parse error (%s): %v\n", path, err)
+			hasErr = true
+			continue
+		}
+		if len(files) > 1 {
+			fmt.Fprintf(stdout, "==> %s <==\n", path)
+		}
+		for _, ic := range ics {
+			for _, g := range ic.Groups {
+				for i := range g.TransactionSets {
+					ts := &g.TransactionSets[i]
+					tree, issues := envelope.BuildHLTree(ts)
+					fmt.Fprintf(stdout, "=== ST*%s*%s (%d bytes) ===\n", ts.ST01, ts.ST02, ts.ByteLen)
+					fmt.Fprintln(stdout, envelope.RenderHLTreeASCII(ts, tree))
+					for _, iss := range issues {
+						fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+						if iss.Severity == "error" {
+							hasErr = true
+						}
 					}
 				}
 			}
@@ -280,6 +347,8 @@ func cmdParseAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, clien
 	useAPI := fs.Bool("api", false, "call hosted x12hook translation API")
 	ack := fs.String("ack", "", "synthesize ack: 997 or 999")
 	strict := fs.Bool("strict", false, "enable strict mode")
+	profile := fs.String("profile", "", "retailer strictness profile (walmart, target, amazon, homedepot)")
+	businessInAck := fs.Bool("business-in-ack", false, "include business validation errors in 997/999 ack")
 	endpoint := fs.String("endpoint", "", "API base URL override")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
 	if err := fs.Parse(args); err != nil {
@@ -308,6 +377,12 @@ func cmdParseAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, clien
 	if *strict {
 		q.Set("strict", "true")
 	}
+	if strings.TrimSpace(*profile) != "" {
+		q.Set("profile", strings.TrimSpace(*profile))
+	}
+	if *businessInAck {
+		q.Set("business_in_ack", "true")
+	}
 	if encoded := q.Encode(); encoded != "" {
 		u += "?" + encoded
 	}
@@ -318,6 +393,7 @@ func cmdGenerateAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, cl
 	fs := flag.NewFlagSet("generate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	useAPI := fs.Bool("api", false, "call hosted x12hook generation API")
+	profile := fs.String("profile", "", "retailer strictness profile (walmart, target, amazon, homedepot)")
 	endpoint := fs.String("endpoint", "", "API base URL override")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
 	if err := fs.Parse(args); err != nil {
@@ -338,6 +414,9 @@ func cmdGenerateAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, cl
 		return 2
 	}
 	u := apiEndpoint(*endpoint) + "/v1/generate"
+	if strings.TrimSpace(*profile) != "" {
+		u += "?profile=" + url.QueryEscape(strings.TrimSpace(*profile))
+	}
 	return callX12HookAPI(client, u, apiKey, "application/json", *spendCap, raw, stdout, stderr)
 }
 

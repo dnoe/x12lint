@@ -626,6 +626,75 @@ func validateISA(ic *Interchange) []Issue {
 			Message:    fmt.Sprintf("ISA10 time %q must be valid HHMM", ic.ISA[10]),
 		})
 	}
+	isa05 := strings.TrimSpace(ic.ISA[5])
+	if len(isa05) != 2 {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 5,
+			BadVal:     ic.ISA[5],
+			Code:       "ERR_ISA05_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "005",
+			Message:    fmt.Sprintf("ISA05 sender ID qualifier %q must be 2 characters", ic.ISA[5]),
+		})
+	}
+	isa07 := strings.TrimSpace(ic.ISA[7])
+	if len(isa07) != 2 {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 7,
+			BadVal:     ic.ISA[7],
+			Code:       "ERR_ISA07_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "007",
+			Message:    fmt.Sprintf("ISA07 receiver ID qualifier %q must be 2 characters", ic.ISA[7]),
+		})
+	}
+	isa11 := ic.ISA[11]
+	isa12 := ic.ISA[12]
+	if len(isa12) != 5 || !isAllDigits(isa12) {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 12,
+			BadVal:     isa12,
+			Code:       "ERR_ISA12_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "015",
+			Message:    fmt.Sprintf("ISA12 interchange control version %q must be 5 digits", isa12),
+		})
+	} else if isaVersionHasRepSep(isa12) {
+		if len(isa11) != 1 || !isPrintableASCIIDelim(isa11[0]) || isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment {
+			issues = append(issues, Issue{
+				SegmentID:  "ISA",
+				ElementPos: 11,
+				BadVal:     isa11,
+				Code:       "ERR_ISA11_INVALID_REP_SEP",
+				Severity:   "error",
+				Category:   "syntax",
+				Scope:      "interchange",
+				TA1Code:    "027",
+				Message:    fmt.Sprintf("ISA11 repetition separator %q invalid for ISA12=%s (must be 1 distinct printable punctuation byte)", isa11, isa12),
+			})
+		}
+	} else if isa11 != "U" {
+		issues = append(issues, Issue{
+			SegmentID:  "ISA",
+			ElementPos: 11,
+			BadVal:     isa11,
+			Code:       "ERR_ISA11_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      "interchange",
+			TA1Code:    "014",
+			Message:    fmt.Sprintf("ISA11 standards identifier %q must be 'U' for ISA12=%s", isa11, isa12),
+		})
+	}
 	isa13 := strings.TrimSpace(ic.ISA[13])
 	if len(isa13) != 9 || !isAllDigits(isa13) {
 		issues = append(issues, Issue{
@@ -1052,12 +1121,36 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 		seenST02[st02] = true
 	}
 
-	var hlCount, po1Count, it1Count int
+	var hlCount, po1Count, it1Count, linCount, pocCount int
 	var hashTotal *big.Rat
 	hasHashQty := false
+	isStrictDecimal := func(s string) bool {
+		if s == "" || strings.ContainsAny(s, "/eE") {
+			return false
+		}
+		if s[0] == '+' || s[0] == '-' {
+			s = s[1:]
+		}
+		if s == "" {
+			return false
+		}
+		dot := false
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c == '.' {
+				if dot {
+					return false
+				}
+				dot = true
+			} else if c < '0' || c > '9' {
+				return false
+			}
+		}
+		return true
+	}
 	addHashQty := func(raw string) {
 		s := strings.TrimSpace(raw)
-		if s == "" {
+		if !isStrictDecimal(s) {
 			return
 		}
 		if r, ok := new(big.Rat).SetString(s); ok {
@@ -1085,6 +1178,10 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 		switch seg.ID {
 		case "HL":
 			hlCount++
+		case "LIN":
+			linCount++
+		case "POC":
+			pocCount++
 		case "PO1":
 			po1Count++
 			if ts.ST01 == "850" || ts.ST01 == "855" {
@@ -1124,13 +1221,15 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 				expected := -1
 				switch ts.ST01 {
 				case "856":
-					if hlCount > 0 {
-						expected = hlCount
-					}
+					expected = hlCount
 				case "850", "855":
 					expected = po1Count
 				case "810":
 					expected = it1Count
+				case "846":
+					expected = linCount
+				case "860", "865":
+					expected = pocCount
 				}
 				if err != nil || (expected >= 0 && declared != expected) {
 					add(Issue{
@@ -1149,8 +1248,16 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 				}
 			}
 			if ctt02 := strings.TrimSpace(seg.Elem(2)); ctt02 != "" && (ts.ST01 == "850" || ts.ST01 == "855" || ts.ST01 == "810" || ts.ST01 == "856") {
-				declHash, ok := new(big.Rat).SetString(ctt02)
-				if !ok || (hasHashQty && declHash.Cmp(hashTotal) != 0) {
+				var declHash *big.Rat
+				ok := isStrictDecimal(ctt02)
+				if ok {
+					declHash, ok = new(big.Rat).SetString(ctt02)
+				}
+				want := hashTotal
+				if !hasHashQty {
+					want = new(big.Rat)
+				}
+				if !ok || declHash.Cmp(want) != 0 {
 					sumStr := "0.00"
 					if hashTotal != nil {
 						sumStr = hashTotal.FloatString(2)

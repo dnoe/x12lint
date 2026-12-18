@@ -42,6 +42,17 @@ func isAlphaNumOrSpace(b byte) bool {
 
 // ExtractDelimiters inspects byte 0..ISA16+1 to extract element, component,
 // segment, and repetition separators without assuming fixed offset 105.
+func isPrintableASCIIDelim(b byte) bool {
+	return b >= 0x21 && b <= 0x7E && !isAlphaNumOrSpace(b)
+}
+
+func isValidSegTerm(b byte) bool {
+	if isPrintableASCIIDelim(b) {
+		return true
+	}
+	return b == '\r' || b == '\n' || (b >= 0x1C && b <= 0x1F)
+}
+
 func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	if len(buf) == 0 {
 		return Delimiters{}, nil, ErrEmptyInput
@@ -50,7 +61,7 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 		return Delimiters{}, nil, ErrMissingISA
 	}
 	elemSep := buf[3]
-	if elemSep == '\r' || elemSep == '\n' || isAlphaNumOrSpace(elemSep) {
+	if !isPrintableASCIIDelim(elemSep) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
 
@@ -78,10 +89,10 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 
 	compSep := buf[isa16Idx]
 	segTerm := buf[isa16Idx+1]
-	if compSep == elemSep || compSep == '\r' || compSep == '\n' || isAlphaNumOrSpace(compSep) {
+	if compSep == elemSep || !isPrintableASCIIDelim(compSep) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
-	if segTerm == elemSep || segTerm == compSep || isAlphaNumOrSpace(segTerm) {
+	if segTerm == elemSep || segTerm == compSep || !isValidSegTerm(segTerm) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
 
@@ -95,7 +106,7 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	if isaVersionHasRepSep(isaElems[12]) {
 		if len(isaElems[11]) == 1 && isaElems[11][0] != 'U' && isaElems[11][0] != ' ' {
 			cand := isaElems[11][0]
-			if isAlphaNumOrSpace(cand) || cand == '\r' || cand == '\n' || cand == elemSep || cand == compSep || cand == segTerm {
+			if !isPrintableASCIIDelim(cand) || cand == elemSep || cand == compSep || cand == segTerm {
 				return Delimiters{}, nil, ErrInvalidDelimiter
 			}
 			repSep = cand

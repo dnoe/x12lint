@@ -12,12 +12,9 @@ func Format(raw []byte, singleLine bool) ([]byte, error) {
 	}
 	var out bytes.Buffer
 	out.Grow(len(raw) + len(ics)*32)
-	for idx, ic := range ics {
+	for _, ic := range ics {
 		term := ic.Delimiters.Segment
-		if !singleLine && idx > 0 && term != '\n' && term != '\r' && term != 0 {
-			out.WriteByte('\n')
-		}
-		for i, seg := range ic.RawSegments {
+		for _, seg := range ic.RawSegments {
 			out.WriteString(seg.Raw)
 			if term == '\n' {
 				out.WriteByte('\n')
@@ -31,7 +28,7 @@ func Format(raw []byte, singleLine bool) ([]byte, error) {
 				continue
 			}
 			out.WriteByte(term)
-			if !singleLine && (i < len(ic.RawSegments)-1 || idx == len(ics)-1) {
+			if !singleLine {
 				out.WriteByte('\n')
 			}
 		}
