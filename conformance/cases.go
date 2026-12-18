@@ -102,7 +102,7 @@ var hipaaCases = []hipaaCase{
 	{Name: "hipaa/parse_837_leading_space", Endpoint: "/v1/parse", InputFile: "hipaa/837_leading_space_obfuscated.x12", WantStatus: 422, WantCode: "ERR_HIPAA_PROHIBITED"},
 	{Name: "hipaa/ack_837_blocked", Endpoint: "/v1/ack", InputFile: "hipaa/837_005010x222a1.x12", WantStatus: 422, WantCode: "ERR_HIPAA_PROHIBITED"},
 	{Name: "hipaa/generate_837_blocked", Endpoint: "/v1/generate", InputFile: "negative/generate_hipaa_blocked.json", WantStatus: 422, WantCode: "ERR_HIPAA_PROHIBITED"},
-	{Name: "hipaa/parse_820_commercial_ra_not_hipaa", Endpoint: "/v1/parse", InputFile: "hipaa/820_commercial_ra.x12", WantStatus: 422, WantCode: "ERR_UNSUPPORTED_SET"},
+	{Name: "hipaa/parse_820_commercial_ra_not_hipaa", Endpoint: "/v1/ack", InputFile: "hipaa/820_commercial_ra.x12", WantStatus: 200, WantCode: ""},
 }
 
 var ackCases = []ackCase{

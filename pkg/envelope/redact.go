@@ -95,14 +95,16 @@ func needsRedaction(id []byte) bool {
 	switch len(id) {
 	case 2:
 		switch string(id) {
-		case "GS", "N1", "N2", "N3", "N4", "K1", "N9", "B2", "L3", "L1":
+		case "GS", "N1", "N2", "N3", "N4", "K1", "N9", "B2", "L3", "L1", "HI":
 			return true
 		}
 	case 3:
 		switch string(id) {
 		case "ISA", "PER", "G61", "NTE", "MSG", "G69", "PID", "REF", "MAN",
 			"BEG", "BAK", "BIG", "BSN", "PRF", "W05", "W06", "OID", "B10",
-			"L11", "MS1", "PO1", "IT1", "CTP", "TDS", "SAC", "AMT", "TXI":
+			"L11", "MS1", "PO1", "IT1", "CTP", "TDS", "SAC", "AMT", "TXI",
+			"BPR", "TRN", "RMR", "ADX", "BCH", "BCA", "POC", "BIA", "BGN",
+			"NM1", "DMG", "CLM", "CLP", "CAS", "SVD", "SBR", "INS", "PAT":
 			return true
 		}
 	}
@@ -150,6 +152,7 @@ func redactSegmentSpans(buf []byte, spans [][2]int, segID string, compSep, repSe
 	case "N4":
 		redactSpan(buf, spans, 1, 'X', compSep, repSep)
 		redactSpan(buf, spans, 3, '9', compSep, repSep)
+		redactSpan(buf, spans, 6, '9', compSep, repSep)
 	case "PER":
 		redactSpan(buf, spans, 2, 'X', compSep, repSep)
 		for idx := 4; idx <= 8 && idx < len(spans); idx += 2 {
@@ -242,6 +245,69 @@ func redactSegmentSpans(buf []byte, spans [][2]int, segID string, compSep, repSe
 		redactNumericSpan(buf, spans, 5, compSep, repSep)
 		redactNumericSpan(buf, spans, 6, compSep, repSep)
 		redactSpan(buf, spans, 12, 'X', compSep, repSep)
+	case "BPR":
+		redactNumericSpan(buf, spans, 2, compSep, repSep)
+		redactSpan(buf, spans, 7, '9', compSep, repSep)
+		redactSpan(buf, spans, 9, '9', compSep, repSep)
+		redactSpan(buf, spans, 10, '9', compSep, repSep)
+		redactSpan(buf, spans, 11, '9', compSep, repSep)
+		redactSpan(buf, spans, 13, '9', compSep, repSep)
+		redactSpan(buf, spans, 15, '9', compSep, repSep)
+	case "TRN":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "RMR":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+		redactNumericSpan(buf, spans, 4, compSep, repSep)
+		redactNumericSpan(buf, spans, 5, compSep, repSep)
+		redactNumericSpan(buf, spans, 6, compSep, repSep)
+	case "ADX":
+		redactNumericSpan(buf, spans, 1, compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "BCH", "BCA":
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+		redactSpan(buf, spans, 4, '9', compSep, repSep)
+	case "POC":
+		redactNumericSpan(buf, spans, 6, compSep, repSep)
+	case "BIA":
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+	case "BGN":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+	case "NM1":
+		for idx := 3; idx <= 7; idx++ {
+			redactSpan(buf, spans, idx, 'X', compSep, repSep)
+		}
+		redactSpan(buf, spans, 9, '9', compSep, repSep)
+	case "DMG":
+		redactSpan(buf, spans, 2, '9', compSep, repSep)
+	case "CLM":
+		redactSpan(buf, spans, 1, '9', compSep, repSep)
+		redactNumericSpan(buf, spans, 2, compSep, repSep)
+	case "CLP":
+		redactSpan(buf, spans, 1, '9', compSep, repSep)
+		redactNumericSpan(buf, spans, 3, compSep, repSep)
+		redactNumericSpan(buf, spans, 4, compSep, repSep)
+		redactNumericSpan(buf, spans, 5, compSep, repSep)
+		redactSpan(buf, spans, 7, '9', compSep, repSep)
+	case "CAS":
+		for idx := 3; idx <= 18 && idx < len(spans); idx += 3 {
+			redactNumericSpan(buf, spans, idx, compSep, repSep)
+		}
+	case "SVD":
+		redactNumericSpan(buf, spans, 2, compSep, repSep)
+	case "SBR":
+		redactSpan(buf, spans, 3, '9', compSep, repSep)
+		redactSpan(buf, spans, 4, 'X', compSep, repSep)
+	case "INS":
+		redactSpan(buf, spans, 12, '9', compSep, repSep)
+	case "PAT":
+		redactSpan(buf, spans, 6, '9', compSep, repSep)
+		redactNumericSpan(buf, spans, 8, compSep, repSep)
+	case "HI":
+		for idx := 1; idx < len(spans); idx++ {
+			redactCompositeValuesSpan(buf, spans, idx, '9', compSep, repSep)
+		}
 	}
 }
 

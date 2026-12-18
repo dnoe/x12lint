@@ -641,3 +641,89 @@ func BenchmarkRedactUntouchedSegments(b *testing.B) {
 		}
 	}
 }
+
+func TestRedactFinancialAndPHISegments(t *testing.T) {
+	raw := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000777*0*P*:~" +
+		"GS*RA*ACME*TARGET*20261208*1200*1*X*005010~" +
+		"ST*820*0001~" +
+		"BPR*C*12345.67*C*ACH*CCP*01*021000021*DA*9876543210*1234567890*99*01*043000096*DA*1122334455*20261208~" +
+		"TRN*1*TRACE9988*1234567890*ORIGID99~" +
+		"RMR*IV*INV-7788*PO*500.25*490.00*10.25~" +
+		"ADX*-10.25*CM*REF*ADJ999~" +
+		"BCH*00*SA*PO-CHG-1*REL-1*20261208~" +
+		"BCA*00*AC*PO-ACK-1*REL-2*20261208~" +
+		"POC*1*DI*10*EA*0*42.50~" +
+		"BIA*00*MB*INVREF-77*20261208~" +
+		"BGN*00*ROUTE-88*20261208~" +
+		"N4*PITTSBURGH*PA*15213*US*ZZ*LOC999~" +
+		"NM1*IL*1*SMITH*JANE*M**JR*MI*SSN123456789~" +
+		"DMG*D8*19850412*F~" +
+		"CLM*PATCTRL1*2500.50~" +
+		"CLP*CLM99*1*2500.50*1800.00*200.00*MB*ICN555~" +
+		"CAS*CO*45*500.50*1*PR*100.00~" +
+		"SVD*PAYER1*1800.00~" +
+		"SBR*P*18*GRP12345*ACME HEALTH PLAN~" +
+		"INS*Y*18*001*20*A******D8*20260101~" +
+		"PAT*19****D8*20250101*01*165.5~" +
+		"HI*BK:25000*BF:4019~" +
+		"SE*22*0001~GE*1*1~IEA*1*000000777~"
+
+	out, err := Redact([]byte(raw))
+	if err != nil {
+		t.Fatalf("Redact failed: %v", err)
+	}
+	if len(out) != len(raw) {
+		t.Fatalf("length changed: got %d want %d", len(out), len(raw))
+	}
+	s := string(out)
+	leaks := []string{
+		"12345.67", "021000021", "9876543210", "1234567890", "043000096", "1122334455",
+		"TRACE9988", "ORIGID99", "INV-7788", "500.25", "490.00", "10.25", "ADJ999",
+		"PO-CHG-1", "REL-1", "PO-ACK-1", "REL-2", "42.50", "INVREF-77", "ROUTE-88", "LOC999",
+		"SMITH", "JANE", "SSN123456789", "19850412", "PATCTRL1", "2500.50", "CLM99",
+		"1800.00", "200.00", "ICN555", "500.50", "100.00", "GRP12345", "ACME HEALTH PLAN",
+		"20260101", "20250101", "165.5", "25000", "4019",
+	}
+	for _, leak := range leaks {
+		if strings.Contains(s, leak) {
+			t.Errorf("expected %q to be redacted, got:\n%s", leak, s)
+		}
+	}
+	// Diagnosis code qualifiers stay intact
+	if !strings.Contains(s, "HI*BK:99999*BF:9999~") {
+		t.Errorf("expected HI qualifiers preserved and codes masked, got:\n%s", s)
+	}
+}
+
+func TestExpectedGS01ForNewSets(t *testing.T) {
+	cases := map[string]string{
+		"753": "RF",
+		"754": "RG",
+		"820": "RA",
+		"860": "PC",
+		"865": "CA",
+	}
+	for st01, want := range cases {
+		if got := expectedGS01ForST01(st01); got != want {
+			t.Errorf("expectedGS01ForST01(%q) = %q, want %q", st01, got, want)
+		}
+	}
+	raw := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000001*0*P*>~" +
+		"GS*RN*ACME*TARGET*20261208*1200*1*X*004010~" +
+		"ST*753*0001~BGN*00*R1*20261208~SE*3*0001~GE*1*1~IEA*1*000000001~"
+	ic, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := Validate(ic)
+	found := false
+	for _, iss := range issues {
+		if iss.Code == "ERR_GS01_ST01_MISMATCH" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("expected ERR_GS01_ST01_MISMATCH for GS*RN with ST*753, got %+v", issues)
+	}
+}

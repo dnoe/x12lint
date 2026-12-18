@@ -640,8 +640,10 @@ func (r *runner) buildHIPAACases() []namedCase {
 				if sc != hc.WantStatus {
 					return sc, 0, "", "", fmt.Errorf("status=%d, want %d (body=%s)", sc, hc.WantStatus, strings.TrimSpace(string(raw)))
 				}
-				if verr := verifyErrorJSON(raw, hc.WantCode); verr != nil {
-					return sc, 0, "", "", verr
+				if hc.WantCode != "" {
+					if verr := verifyErrorJSON(raw, hc.WantCode); verr != nil {
+						return sc, 0, "", "", verr
+					}
 				}
 				return sc, 0, "", "", nil
 			},

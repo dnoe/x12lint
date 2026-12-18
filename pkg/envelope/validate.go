@@ -517,6 +517,16 @@ func expectedGS01ForST01(st01 string) string {
 		return "IB"
 	case "210":
 		return "IM"
+	case "753":
+		return "RF"
+	case "754":
+		return "RG"
+	case "820":
+		return "RA"
+	case "860":
+		return "PC"
+	case "865":
+		return "CA"
 	default:
 		return ""
 	}
