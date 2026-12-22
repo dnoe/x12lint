@@ -88,6 +88,30 @@ x12conform --profile all --strict-billing
 x12conform --base-url http://127.0.0.1:8080 --api-key "$X12HOOK_API_KEY" --profile all --require-auth --strict-billing
 ```
 
+## Streaming Mode (`--stream`) & 1 GiB 837P Benchmark
+
+For multi-hundred-megabyte or gigabyte X12 batches, `x12lint check --stream` (automatically enabled for files larger than `20 MiB`) validates segments in a single `O(1)`-RAM pass using `bufio.Reader` without loading an in-memory DOM.
+
+Checks performed in streaming mode:
+- **SNIP 1–2 Envelope & Framing:** `ISA`/`GS`/`ST`/`SE`/`GE`/`IEA` structure, control-number matching, exact segment/set/group counts, `GS01`↔`ST01` functional ID checks, duplicate `ST02` detection, and valid segment IDs.
+- **Hierarchy & Check Digits:** `HL` sequential/parent ordering, `NM1*XX` 10-digit NPI ISO 7812 Luhn (`80840` prefix), `MAN*GM` GS1 SSCC-18 Modulo-10, and `CTT01` counts.
+- **HIPAA 837 Claim Balancing (partial SNIP 3):** Exact `int64` minor-unit (`cents`) check that `CLM02` equals the sum of its `SV102`/`SV203`/`SV302` service lines. *(Note: full SNIP 4 situational inter-segment rules and payer database lookups are outside offline streaming scope.)*
+
+Measured single-threaded on GitHub Actions `ubuntu-latest` (`Intel Xeon 6975P-C`) using the included synthetic generator (`cmd/gen837`):
+
+| File | Claims | Segments | Wall Time | Throughput | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **100 MiB clean 837P** | 328,869 | 4,933,831 | **0.15 s** | ~667 MiB/s | **10.6 MB** |
+| **1 GiB clean 837P** | 3,367,618 | 50,522,362 | **1.52 s** | **~674 MiB/s** | **12.1 MB** |
+| **1 GiB 837P (3 injected CLM errors)** | 3,367,618 | 50,522,362 | **1.54 s** | ~665 MiB/s | **12.4 MB** |
+
+Reproduce locally:
+
+```bash
+go run ./cmd/gen837 --size-mb 1024 --inject-errors 3 --out /tmp/bench_1gb.edi
+/usr/bin/time -v go run ./cmd/x12lint check --stream /tmp/bench_1gb.edi
+```
+
 ## Protocol Reference Guides (`x12hook.dev/docs`)
 
 - [Headless X12 API vs. SPS Commerce, Orderful & $4,500/yr OEM SDKs](https://x12hook.dev/docs/headless-x12-api-vs-sps-commerce-orderful)
