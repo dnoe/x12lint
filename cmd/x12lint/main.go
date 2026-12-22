@@ -75,7 +75,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `x12lint — Fast ANSI X12 CLI, PII redactor & MCP server
 
 Usage:
-  x12lint check [--json] [file]           Verify ISA framing, trailers, CTT counts, HL DAG & SSCC-18 Mod-10
+  x12lint check [--json] [--stream] [file] Verify ISA framing, trailers, CTT counts, HL DAG, NPIs & CLM balance
   x12lint fmt [--single-line] [-o out]    Format X12 segments (one per line or single-line stream)
   x12lint tree [file]                     Render ASCII 856 HL hierarchy tree & flag orphaned nodes
   x12lint redact [--keep A,B] [-o out]   Scrub PII, contacts, IDs, free text & prices (keep allowlist)
@@ -161,6 +161,8 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON report")
+	streamMode := fs.Bool("stream", false, "use constant-memory O(1)-RAM streaming validator (auto-enabled for files > 20 MiB)")
+	maxIssues := fs.Int("max-issues", 1000, "maximum issues retained in streaming mode")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -170,6 +172,88 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	exitCode := 0
 	for _, path := range files {
+		useStream := *streamMode
+		if !useStream && path != "-" {
+			if fi, err := os.Stat(path); err == nil && fi.Size() > maxInputBytes {
+				useStream = true
+			}
+		}
+		if useStream {
+			var r io.Reader
+			var f *os.File
+			if path == "-" {
+				r = stdin
+			} else {
+				var err error
+				f, err = os.Open(path)
+				if err != nil {
+					fmt.Fprintf(stderr, "read error: %v\n", err)
+					return 2
+				}
+				r = f
+			}
+			rep, err := envelope.StreamValidate(r, envelope.StreamOptions{MaxIssues: *maxIssues})
+			if f != nil {
+				_ = f.Close()
+			}
+			if err != nil {
+				if *jsonOut {
+					_ = json.NewEncoder(stdout).Encode(map[string]any{
+						"file":   path,
+						"stream": true,
+						"ok":     false,
+						"error":  err.Error(),
+					})
+				} else {
+					fmt.Fprintf(stderr, "ERROR (%s): %v\n", path, err)
+				}
+				exitCode = 1
+				continue
+			}
+			hasErr := rep.TotalErrors > 0
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{
+					"file":           path,
+					"stream":         true,
+					"ok":             !hasErr,
+					"delimiters":     rep.Delimiters,
+					"bytes":          rep.Bytes,
+					"interchanges":   rep.Interchanges,
+					"groups":         rep.Groups,
+					"sets":           rep.Sets,
+					"segments":       rep.Segments,
+					"claims":         rep.Claims,
+					"service_lines":  rep.ServiceLines,
+					"npis_checked":   rep.NPIsChecked,
+					"total_errors":   rep.TotalErrors,
+					"total_warnings": rep.TotalWarnings,
+					"truncated":      rep.Truncated,
+					"issues":         rep.Issues,
+				})
+			} else {
+				if len(files) > 1 {
+					fmt.Fprintf(stdout, "==> %s <==\n", path)
+				}
+				fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d sets=%d segments=%d claims=%d lines=%d npis=%d bytes=%d\n",
+					rep.Delimiters.ElementStr, rep.Delimiters.CompStr, rep.Delimiters.SegStr,
+					rep.Interchanges, rep.Groups, rep.Sets, rep.Segments, rep.Claims, rep.ServiceLines, rep.NPIsChecked, rep.Bytes)
+				if rep.TotalErrors == 0 && rep.TotalWarnings == 0 {
+					fmt.Fprintln(stdout, "OK: streaming envelope, trailer, HL, NPI, and CLM/SV balance checks passed")
+				} else {
+					for _, iss := range rep.Issues {
+						fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+					}
+					if rep.Truncated {
+						fmt.Fprintf(stdout, "... truncated (%d total errors, %d total warnings)\n", rep.TotalErrors, rep.TotalWarnings)
+					}
+				}
+			}
+			if hasErr {
+				exitCode = 1
+			}
+			continue
+		}
+
 		var raw []byte
 		var err error
 		if path == "-" {

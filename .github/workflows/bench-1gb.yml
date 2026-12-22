@@ -1,0 +1,37 @@
+name: Benchmark 1 GB 837P
+
+on:
+  workflow_dispatch:
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Build x12lint and gen837
+        run: |
+          go build -o /tmp/x12lint ./cmd/x12lint
+          go build -o /tmp/gen837 ./cmd/gen837
+
+      - name: Benchmark 100 MiB and 1024 MiB 837P (single-threaded, O(1) RAM)
+        run: |
+          lscpu | grep -E "Model name|CPU\(s\):" || true
+          echo "=== 100 MiB clean 837P ==="
+          /tmp/gen837 --size-mb 100 --out /tmp/bench_100mb.edi
+          /usr/bin/time -v /tmp/x12lint check --stream /tmp/bench_100mb.edi
+          rm -f /tmp/bench_100mb.edi
+
+          echo "=== 1024 MiB (1 GiB) clean 837P ==="
+          /tmp/gen837 --size-mb 1024 --out /tmp/bench_1gb.edi
+          /usr/bin/time -v /tmp/x12lint check --stream /tmp/bench_1gb.edi
+          rm -f /tmp/bench_1gb.edi
+
+          echo "=== 1024 MiB (1 GiB) 837P with 3 injected CLM balance errors ==="
+          /tmp/gen837 --size-mb 1024 --inject-errors 3 --out /tmp/bench_1gb_err.edi
+          /usr/bin/time -v /tmp/x12lint check --stream /tmp/bench_1gb_err.edi || true
+          rm -f /tmp/bench_1gb_err.edi
