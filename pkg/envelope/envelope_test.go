@@ -727,3 +727,48 @@ func TestExpectedGS01ForNewSets(t *testing.T) {
 		t.Errorf("expected ERR_GS01_ST01_MISMATCH for GS*RN with ST*753, got %+v", issues)
 	}
 }
+
+func TestRedactAndFormatMultiInterchangeGapsAndFailClosed(t *testing.T) {
+	// NIT-CNX exact reproducer: trailing space + newline before second ISA + BOM.
+	multi := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000001*0*P*:~IEA*0*000000001~ \t\r\n\xef\xbb\xbf" +
+		"ISA*00*          *00*          *ZZ*SECRETCLINIC   *ZZ*PAYER          *261208*1200*^*00501*000000002*0*P*:~" +
+		"GS*HC*SECRETCLINIC*PAYER*20261208*1200*1*X*005010X222A1~" +
+		"ST*837*0001*005010X222A1~ \nnm1*IL*1*SMITH*JANE****34*123456789~SE*3*0001~GE*1*1~IEA*1*000000002~"
+
+	redacted, err := Redact([]byte(multi))
+	if err != nil {
+		t.Fatalf("Redact failed on space/tab/BOM-separated interchanges: %v", err)
+	}
+	redStr := string(redacted)
+	for _, secret := range []string{"SECRETCLINIC", "SMITH", "JANE", "123456789"} {
+		if strings.Contains(redStr, secret) {
+			t.Fatalf("Redact leaked plaintext %q in:\n%s", secret, redStr)
+		}
+	}
+
+	formatted, err := Format([]byte(multi), false)
+	if err != nil {
+		t.Fatalf("Format failed on space/tab/BOM-separated interchanges: %v", err)
+	}
+	if strings.Count(string(formatted), "ISA*") != 2 {
+		t.Fatalf("Format dropped an interchange:\n%s", string(formatted))
+	}
+
+	// Trailing non-ISA garbage must fail closed in both Redact and Format.
+	garbage := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000001*0*P*:~IEA*0*000000001~TRAILING_PHI"
+	if _, err := Redact([]byte(garbage)); err == nil {
+		t.Fatal("expected Redact to fail closed on trailing non-ISA data")
+	}
+	if _, err := Format([]byte(garbage), false); err == nil {
+		t.Fatal("expected Format to fail closed on trailing non-ISA data")
+	}
+
+	// Missing IEA must fail closed in both Redact and Format.
+	noIEA := "ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000001*0*P*:~GS*PO*ACME*TARGET*20261208*1200*1*X*004010~"
+	if _, err := Redact([]byte(noIEA)); err == nil {
+		t.Fatal("expected Redact to fail closed on missing IEA")
+	}
+	if _, err := Format([]byte(noIEA), false); err == nil {
+		t.Fatal("expected Format to fail closed on missing IEA")
+	}
+}

@@ -1,6 +1,8 @@
 package envelope
 
 import (
+	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -70,5 +72,78 @@ func TestStreamValidateDetects837Errors(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("expected diagnostic %s, got %+v", want, rep.Issues)
 		}
+	}
+}
+
+func TestStreamValidateBoundedMemoryOversizedST02AndElements(t *testing.T) {
+	// Stream 200 ST sets with 128 KiB ST02 values (~25 MiB raw input if retained)
+	// and verify heap alloc delta stays well under 32 MiB and diagnostics truncate cleanly.
+	var buf bytes.Buffer
+	buf.WriteString("ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~")
+	buf.WriteString("GS*PO*SENDER123*PAYER456*20261222*0900*1*X*005010~")
+	bigST02 := strings.Repeat("9", 128*1024)
+	for i := 0; i < 200; i++ {
+		buf.WriteString("ST*850*")
+		buf.WriteString(bigST02)
+		buf.WriteString("~SE*2*0001~")
+	}
+	buf.WriteString("GE*200*1~IEA*1*000000001~")
+	raw := buf.Bytes()
+
+	runtime.GC()
+	var mBefore, mAfter runtime.MemStats
+	runtime.ReadMemStats(&mBefore)
+
+	rep, err := StreamValidate(bytes.NewReader(raw), StreamOptions{MaxIssues: 500})
+	if err != nil {
+		t.Fatalf("StreamValidate error: %v", err)
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&mAfter)
+	if mAfter.HeapAlloc > mBefore.HeapAlloc+32*1024*1024 {
+		t.Fatalf("heap grew excessively: before=%d after=%d", mBefore.HeapAlloc, mAfter.HeapAlloc)
+	}
+
+	sawTooLong := false
+	for _, iss := range rep.Issues {
+		if iss.Code == "ERR_ELEMENT_TOO_LONG" {
+			sawTooLong = true
+		}
+		if len(iss.Message) > 512 || len(iss.BadVal) > 128 {
+			t.Fatalf("untruncated issue string: code=%s msgLen=%d badValLen=%d", iss.Code, len(iss.Message), len(iss.BadVal))
+		}
+	}
+	if !sawTooLong {
+		t.Fatalf("expected ERR_ELEMENT_TOO_LONG, got %d issues", len(rep.Issues))
+	}
+
+	// Also test ST02 > 9 bytes but <= MaxElementBytes triggers ERR_ST02_INVALID.
+	badST02 := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PO*SENDER123*PAYER456*20261222*0900*1*X*005010~" +
+		"ST*850*123456789012345~SE*2*123456789012345~GE*1*1~IEA*1*000000001~"
+	rep2, err := StreamValidate(strings.NewReader(badST02), StreamOptions{})
+	if err != nil {
+		t.Fatalf("StreamValidate badST02 error: %v", err)
+	}
+	sawST02 := false
+	for _, iss := range rep2.Issues {
+		if iss.Code == "ERR_ST02_INVALID" {
+			sawST02 = true
+			break
+		}
+	}
+	if !sawST02 {
+		t.Fatalf("expected ERR_ST02_INVALID, got %+v", rep2.Issues)
+	}
+
+	// Segment exceeding 4 MiB must fail even if terminator appears at the end of the chunk.
+	var huge bytes.Buffer
+	huge.WriteString("ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~")
+	huge.WriteString("N9*ZZ*")
+	huge.Write(bytes.Repeat([]byte("A"), 4<<20+1024))
+	huge.WriteByte('~')
+	if _, err := StreamValidate(bytes.NewReader(huge.Bytes()), StreamOptions{}); err == nil {
+		t.Fatal("expected ErrLimitsExceeded for >4 MiB segment")
 	}
 }

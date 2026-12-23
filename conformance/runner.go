@@ -723,6 +723,11 @@ func (r *runner) buildNegativeCases() []namedCase {
 				if !ok || len(setsArr) != 1 {
 					return fmt.Errorf("expected transaction_sets in strict error response")
 				}
+				if firstSet, ok := setsArr[0].(map[string]any); ok {
+					if doc, exists := firstSet["document"]; exists && doc != nil {
+						return fmt.Errorf("strict 422 response must not include translated document payload")
+					}
+				}
 				ackRaw, _ := m["ack_x12"].(string)
 				norm, err := NormalizeAckX12(ackRaw)
 				if err != nil {

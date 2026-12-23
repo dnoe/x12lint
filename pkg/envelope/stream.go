@@ -161,13 +161,65 @@ func isValidSegIDBytes(b []byte) bool {
 	return true
 }
 
+const (
+	maxStreamSegBytes = 4 << 20
+	maxDiagSnippetLen = 64
+)
+
+func truncateForDiag(b []byte, maxLen int) string {
+	if maxLen <= 0 {
+		maxLen = maxDiagSnippetLen
+	}
+	if len(b) <= maxLen {
+		return string(b)
+	}
+	return string(b[:maxLen]) + "..."
+}
+
+func truncateStrForDiag(s string, maxLen int) string {
+	if maxLen <= 0 {
+		maxLen = maxDiagSnippetLen
+	}
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
+}
+
+func checkStreamSegmentBounds(seg []byte, elemSep byte) (tooManyElems bool, elemTooLong bool, badElemPos int) {
+	elemIdx := 0
+	start := 0
+	for i := 0; i < len(seg); i++ {
+		if seg[i] == elemSep {
+			if i-start > DefaultLimits.MaxElementBytes {
+				return false, true, elemIdx
+			}
+			elemIdx++
+			if elemIdx >= DefaultLimits.MaxElementsPerSegment {
+				return true, false, elemIdx
+			}
+			start = i + 1
+		}
+	}
+	if len(seg)-start > DefaultLimits.MaxElementBytes {
+		return false, true, elemIdx
+	}
+	return false, false, 0
+}
+
 func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64, error) {
 	line, err := br.ReadSlice(segTerm)
 	if err == nil {
+		if len(line)-1 > maxStreamSegBytes {
+			return nil, int64(len(line)), fmt.Errorf("%w: single segment exceeds 4 MiB", ErrLimitsExceeded)
+		}
 		return line[:len(line)-1], int64(len(line)), nil
 	}
 	if !errors.Is(err, bufio.ErrBufferFull) {
 		if errors.Is(err, io.EOF) {
+			if len(line) > maxStreamSegBytes {
+				return nil, int64(len(line)), fmt.Errorf("%w: single segment exceeds 4 MiB", ErrLimitsExceeded)
+			}
 			return line, int64(len(line)), io.EOF
 		}
 		return nil, 0, err
@@ -177,6 +229,9 @@ func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64
 	for {
 		chunk, err2 := br.ReadSlice(segTerm)
 		buf = append(buf, chunk...)
+		if len(buf) > maxStreamSegBytes {
+			return nil, int64(len(buf)), fmt.Errorf("%w: single segment exceeds 4 MiB", ErrLimitsExceeded)
+		}
 		if err2 == nil {
 			*scratch = buf
 			return buf[:len(buf)-1], int64(len(buf)), nil
@@ -187,9 +242,6 @@ func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64
 				return buf, int64(len(buf)), io.EOF
 			}
 			return nil, 0, err2
-		}
-		if len(buf) > 4<<20 {
-			return nil, int64(len(buf)), fmt.Errorf("%w: single segment exceeds 4 MiB", ErrLimitsExceeded)
 		}
 	}
 }
@@ -234,17 +286,18 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		}
 	}
 
-	// Skip optional UTF-8 BOM and leading CR/LF before the first ISA.
+	// Skip optional UTF-8 BOM sequences and leading ASCII whitespace before/between ISAs.
 	skipLeading := func() error {
-		peek, err := br.Peek(3)
-		if err != nil && !errors.Is(err, io.EOF) && len(peek) == 0 {
-			return err
-		}
-		if len(peek) >= 3 && peek[0] == 0xEF && peek[1] == 0xBB && peek[2] == 0xBF {
-			_, _ = br.Discard(3)
-			rep.Bytes += 3
-		}
 		for {
+			peek, err := br.Peek(3)
+			if err != nil && !errors.Is(err, io.EOF) && len(peek) == 0 {
+				return err
+			}
+			if len(peek) >= 3 && peek[0] == 0xEF && peek[1] == 0xBB && peek[2] == 0xBF {
+				_, _ = br.Discard(3)
+				rep.Bytes += 3
+				continue
+			}
 			b, err := br.ReadByte()
 			if err != nil {
 				if errors.Is(err, io.EOF) {
@@ -252,7 +305,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				}
 				return err
 			}
-			if b == '\r' || b == '\n' {
+			if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
 				rep.Bytes++
 				continue
 			}
@@ -393,16 +446,54 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 
 		rep.Segments++
 		elemSep := delims.Element
-		segID := nthElem(seg, elemSep, 0)
-		if !isValidSegIDBytes(segID) {
+		if tooMany, tooLong, badPos := checkStreamSegmentBounds(seg, elemSep); tooMany {
+			segIDDiag := truncateForDiag(nthElem(seg, elemSep, 0), 16)
 			addIssue(Issue{
 				SegmentPos: segsInSet + 1,
-				SegmentID:  string(segID),
+				SegmentID:  segIDDiag,
+				ElementPos: badPos,
+				Code:       "ERR_TOO_MANY_ELEMENTS",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Segment %q at global segment #%d exceeds max %d elements", segIDDiag, rep.Segments, DefaultLimits.MaxElementsPerSegment),
+			})
+			if inSet {
+				segsInSet++
+			}
+			if eof {
+				break
+			}
+			continue
+		} else if tooLong {
+			segIDDiag := truncateForDiag(nthElem(seg, elemSep, 0), 16)
+			addIssue(Issue{
+				SegmentPos: segsInSet + 1,
+				SegmentID:  segIDDiag,
+				ElementPos: badPos,
+				Code:       "ERR_ELEMENT_TOO_LONG",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Segment %q element #%d at global segment #%d exceeds max %d bytes", segIDDiag, badPos, rep.Segments, DefaultLimits.MaxElementBytes),
+			})
+			if inSet {
+				segsInSet++
+			}
+			if eof {
+				break
+			}
+			continue
+		}
+		segID := nthElem(seg, elemSep, 0)
+		if !isValidSegIDBytes(segID) {
+			segIDDiag := truncateForDiag(segID, maxDiagSnippetLen)
+			addIssue(Issue{
+				SegmentPos: segsInSet + 1,
+				SegmentID:  segIDDiag,
 				AK3Code:    "1",
 				Code:       "ERR_INVALID_SEGMENT_ID",
 				Severity:   "error",
 				Category:   "syntax",
-				Message:    fmt.Sprintf("Invalid segment ID %q at global segment #%d", string(segID), rep.Segments),
+				Message:    fmt.Sprintf("Invalid segment ID %q at global segment #%d", segIDDiag, rep.Segments),
 			})
 			if eof {
 				break
@@ -445,10 +536,12 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				rep.Groups++
 				setsInGroup = 0
 				seenST02 = make(map[string]struct{}, 16)
-				gs01 = string(bytes.TrimSpace(nthElem(seg, elemSep, 1)))
-				gs06 = string(bytes.TrimSpace(nthElem(seg, elemSep, 6)))
-				gs04 := string(bytes.TrimSpace(nthElem(seg, elemSep, 4)))
-				gs05 := string(bytes.TrimSpace(nthElem(seg, elemSep, 5)))
+				gs01 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), 8)
+				gs06 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 6)), 16)
+				gs04Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 4))
+				gs05Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 5))
+				gs04 := string(gs04Bytes)
+				gs05 := string(gs05Bytes)
 				if gs04 != "" && !isValidYYYYMMDD(gs04) {
 					addIssue(Issue{
 						SegmentID:  "GS",
@@ -457,7 +550,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("Invalid GS04 date %q (expected YYYYMMDD)", gs04),
+						Message:    fmt.Sprintf("Invalid GS04 date %q (expected YYYYMMDD)", truncateForDiag(gs04Bytes, maxDiagSnippetLen)),
 					})
 				}
 				if gs05 != "" && !isValidGSTime(gs05) {
@@ -468,7 +561,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("Invalid GS05 time %q", gs05),
+						Message:    fmt.Sprintf("Invalid GS05 time %q", truncateForDiag(gs05Bytes, maxDiagSnippetLen)),
 					})
 				}
 
@@ -493,8 +586,9 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				expectedHLSeq = 1
 				hlCountInSet = 0
 				lineItemCount = 0
-				st01 = string(bytes.TrimSpace(nthElem(seg, elemSep, 1)))
-				st02 = string(bytes.TrimSpace(nthElem(seg, elemSep, 2)))
+				st01 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), 16)
+				st02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+				st02 = truncateForDiag(st02Bytes, maxDiagSnippetLen)
 				if expGS := expectedGS01ForST01(st01); expGS != "" && gs01 != "" && gs01 != expGS {
 					addIssue(Issue{
 						SegmentPos: 1,
@@ -508,7 +602,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Message:    fmt.Sprintf("ST01=%s expects GS01=%s, got GS01=%s", st01, expGS, gs01),
 					})
 				}
-				if st02 == "" {
+				if len(st02Bytes) == 0 {
 					addIssue(Issue{
 						SegmentPos: 1,
 						SegmentID:  "ST",
@@ -519,6 +613,19 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Category:   "syntax",
 						Scope:      "set",
 						Message:    "ST02 transaction set control number is empty",
+					})
+				} else if len(st02Bytes) > 9 {
+					addIssue(Issue{
+						SegmentPos: 1,
+						SegmentID:  "ST",
+						ElementPos: 2,
+						AK5Code:    "3",
+						BadVal:     st02,
+						Code:       "ERR_ST02_INVALID",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "set",
+						Message:    fmt.Sprintf("ST02 control number %q exceeds max 9 characters", st02),
 					})
 				} else if seenST02 != nil {
 					if _, dup := seenST02[st02]; dup {
@@ -552,7 +659,8 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				flushClaim()
 				segsInSet++
 				se01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				se02 := string(bytes.TrimSpace(nthElem(seg, elemSep, 2)))
+				se02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+				se02Diag := truncateForDiag(se02Bytes, maxDiagSnippetLen)
 				if decl, err := strconv.Atoi(string(se01)); err != nil || decl != segsInSet {
 					addIssue(Issue{
 						SegmentPos: segsInSet,
@@ -563,10 +671,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("SE01 declares %q segments, actual count is %d (ST02=%s)", string(se01), segsInSet, st02),
+						Message:    fmt.Sprintf("SE01 declares %q segments, actual count is %d (ST02=%s)", truncateForDiag(se01, maxDiagSnippetLen), segsInSet, st02),
 					})
 				}
-				if se02 != st02 {
+				if len(se02Bytes) > 9 || string(se02Bytes) != st02 {
 					addIssue(Issue{
 						SegmentPos: segsInSet,
 						SegmentID:  "SE",
@@ -576,7 +684,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("SE02 control number %q does not match ST02 %q", se02, st02),
+						Message:    fmt.Sprintf("SE02 control number %q does not match ST02 %q", se02Diag, st02),
 					})
 				}
 				inSet = false
@@ -607,7 +715,8 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					break
 				}
 				ge01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				ge02 := string(bytes.TrimSpace(nthElem(seg, elemSep, 2)))
+				ge02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+				ge02Diag := truncateForDiag(ge02Bytes, maxDiagSnippetLen)
 				if decl, err := strconv.Atoi(string(ge01)); err != nil || decl != setsInGroup {
 					addIssue(Issue{
 						SegmentID:  "GE",
@@ -617,10 +726,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", string(ge01), setsInGroup),
+						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", truncateForDiag(ge01, maxDiagSnippetLen), setsInGroup),
 					})
 				}
-				if ge02 != gs06 {
+				if string(ge02Bytes) != gs06 {
 					addIssue(Issue{
 						SegmentID:  "GE",
 						ElementPos: 2,
@@ -629,7 +738,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", ge02, gs06),
+						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", ge02Diag, gs06),
 					})
 				}
 				inGroup = false
@@ -642,6 +751,8 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					hlCountInSet++
 					hl01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
 					hl02 := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+					hl01Diag := truncateForDiag(hl01, maxDiagSnippetLen)
+					hl02Diag := truncateForDiag(hl02, maxDiagSnippetLen)
 					idNum, err := strconv.Atoi(string(hl01))
 					if err != nil || idNum != expectedHLSeq {
 						addIssue(Issue{
@@ -654,7 +765,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 							Severity:   "error",
 							Category:   "business",
 							Scope:      "set",
-							Message:    fmt.Sprintf("Seg #%d (HL): expected sequential HL01 '%d', got %q", segsInSet, expectedHLSeq, string(hl01)),
+							Message:    fmt.Sprintf("Seg #%d (HL): expected sequential HL01 '%d', got %q", segsInSet, expectedHLSeq, hl01Diag),
 						})
 					}
 					if len(hl02) > 0 {
@@ -674,7 +785,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								Severity:   "error",
 								Category:   "business",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (HL): invalid parent HL02 %q for HL01 %q", segsInSet, string(hl02), string(hl01)),
+								Message:    fmt.Sprintf("Seg #%d (HL): invalid parent HL02 %q for HL01 %q", segsInSet, hl02Diag, hl01Diag),
 							})
 						}
 					}
@@ -717,7 +828,8 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					inGroup = false
 				}
 				iea01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				iea02 := string(bytes.TrimSpace(nthElem(seg, elemSep, 2)))
+				iea02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+				iea02Diag := truncateForDiag(iea02Bytes, maxDiagSnippetLen)
 				if decl, err := strconv.Atoi(string(iea01)); err != nil || decl != groupsInIC {
 					addIssue(Issue{
 						SegmentID:  "IEA",
@@ -727,10 +839,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "interchange",
-						Message:    fmt.Sprintf("IEA01 declares %q groups, actual count is %d", string(iea01), groupsInIC),
+						Message:    fmt.Sprintf("IEA01 declares %q groups, actual count is %d", truncateForDiag(iea01, maxDiagSnippetLen), groupsInIC),
 					})
 				}
-				if iea02 != isa13 {
+				if string(iea02Bytes) != isa13 {
 					addIssue(Issue{
 						SegmentID:  "IEA",
 						ElementPos: 2,
@@ -739,7 +851,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "interchange",
-						Message:    fmt.Sprintf("IEA02 control number %q does not match ISA13 %q", iea02, isa13),
+						Message:    fmt.Sprintf("IEA02 control number %q does not match ISA13 %q", iea02Diag, isa13),
 					})
 				}
 				inInterchange = false
@@ -762,7 +874,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					rep.Claims++
 					inClaim = true
 					claimSegPos = segsInSet
-					claimID = string(bytes.TrimSpace(nthElem(seg, elemSep, 1)))
+					claimID = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), maxDiagSnippetLen)
 					clm02 := nthElem(seg, elemSep, 2)
 					cents, ok := parseMoneyCents(clm02)
 					claimTotalCents = cents
@@ -778,7 +890,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 							Severity:   "error",
 							Category:   "syntax",
 							Scope:      "set",
-							Message:    fmt.Sprintf("Claim %s (seg #%d): invalid CLM02 amount %q", claimID, segsInSet, string(clm02)),
+							Message:    fmt.Sprintf("Claim %s (seg #%d): invalid CLM02 amount %q", claimID, segsInSet, truncateForDiag(clm02, maxDiagSnippetLen)),
 						})
 					}
 				}
@@ -807,7 +919,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								Severity:   "error",
 								Category:   "syntax",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Claim %s (seg #%d): invalid %s%02d charge %q", claimID, segsInSet, string(segID), chargePos, string(amt)),
+								Message:    fmt.Sprintf("Claim %s (seg #%d): invalid %s%02d charge %q", claimID, segsInSet, string(segID), chargePos, truncateForDiag(amt, maxDiagSnippetLen)),
 							})
 						}
 					}
@@ -831,7 +943,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								Severity:   "error",
 								Category:   "business",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (NM1*XX): invalid 10-digit NPI check digit %q", segsInSet, string(npi)),
+								Message:    fmt.Sprintf("Seg #%d (NM1*XX): invalid 10-digit NPI check digit %q", segsInSet, truncateForDiag(npi, maxDiagSnippetLen)),
 							})
 						}
 					}
@@ -842,8 +954,9 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					segsInSet++
 					qual := bytes.TrimSpace(nthElem(seg, elemSep, 1))
 					if len(qual) == 2 && qual[0] == 'G' && qual[1] == 'M' {
-						val := string(bytes.TrimSpace(nthElem(seg, elemSep, 2)))
-						if res := VerifySSCC18(val); !res.Valid {
+						valBytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+						valDiag := truncateForDiag(valBytes, maxDiagSnippetLen)
+						if res := VerifySSCC18(string(valBytes)); !res.Valid {
 							addIssue(Issue{
 								SegmentPos: segsInSet,
 								SegmentID:  "MAN",
@@ -852,7 +965,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								Severity:   "error",
 								Category:   "business",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (MAN*GM): invalid SSCC-18 %q (expected check digit %s)", segsInSet, val, res.Expected),
+								Message:    fmt.Sprintf("Seg #%d (MAN*GM): invalid SSCC-18 %q (expected check digit %s)", segsInSet, valDiag, res.Expected),
 							})
 						}
 					}

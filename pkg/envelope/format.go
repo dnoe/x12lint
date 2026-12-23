@@ -1,6 +1,9 @@
 package envelope
 
-import "bytes"
+import (
+	"bytes"
+	"errors"
+)
 
 // Format normalizes segment line breaks in an X12 interchange.
 // When singleLine is true, segments are joined immediately after their terminator;
@@ -9,6 +12,14 @@ func Format(raw []byte, singleLine bool) ([]byte, error) {
 	ics, err := ParseAll(raw)
 	if err != nil {
 		return nil, err
+	}
+	for _, ic := range ics {
+		if !ic.HasIEA {
+			return nil, errors.New("incomplete X12 interchange: missing IEA trailer")
+		}
+		if ic.HasTrailingData {
+			return nil, errors.New("unparsed trailing data after IEA trailer")
+		}
 	}
 	var out bytes.Buffer
 	out.Grow(len(raw) + len(ics)*32)

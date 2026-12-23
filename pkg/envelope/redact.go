@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"bytes"
+	"errors"
 )
 
 // RedactOptions customizes PII and commercial redaction behavior.
@@ -17,33 +18,76 @@ func Redact(raw []byte) ([]byte, error) {
 	return RedactWithOptions(raw, RedactOptions{})
 }
 
+func skipInterchangeGapIdx(buf []byte, pos int) int {
+	for pos < len(buf) {
+		if buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n' {
+			pos++
+			continue
+		}
+		if pos+3 <= len(buf) && buf[pos] == 0xEF && buf[pos+1] == 0xBB && buf[pos+2] == 0xBF {
+			pos += 3
+			continue
+		}
+		break
+	}
+	return pos
+}
+
+func normalizeRedactSegID(raw []byte, term byte) (string, bool) {
+	start := 0
+	end := len(raw)
+	for start < end && (raw[start] == ' ' || raw[start] == '\t' || (raw[start] == '\r' && term != '\r') || (raw[start] == '\n' && term != '\n')) {
+		start++
+	}
+	for end > start && (raw[end-1] == ' ' || raw[end-1] == '\t' || (raw[end-1] == '\r' && term != '\r') || (raw[end-1] == '\n' && term != '\n')) {
+		end--
+	}
+	n := end - start
+	if n == 0 || n > 8 {
+		return "", false
+	}
+	var upper [8]byte
+	for i := 0; i < n; i++ {
+		c := raw[start+i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		upper[i] = c
+	}
+	return string(upper[:n]), true
+}
+
 // RedactWithOptions scrubs sensitive fields using opts across one or more interchanges
 // by mutating a copy of raw in place, guaranteeing exact byte-length and delimiter preservation.
 func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
-	if _, err := ParseAll(raw); err != nil {
+	ics, err := ParseAll(raw)
+	if err != nil {
 		return nil, err
+	}
+	for _, ic := range ics {
+		if !ic.HasIEA {
+			return nil, errors.New("incomplete X12 interchange: missing IEA trailer")
+		}
+		if ic.HasTrailingData {
+			return nil, errors.New("unparsed trailing data after IEA trailer")
+		}
 	}
 
 	out := append([]byte(nil), raw...)
-	pos := 0
-	if len(out) >= 3 && out[0] == 0xEF && out[1] == 0xBB && out[2] == 0xBF {
-		pos = 3
-	}
-	for pos < len(out) && (out[pos] == '\r' || out[pos] == '\n') {
-		pos++
-	}
+	pos := skipInterchangeGapIdx(out, 0)
 
 	spansBuf := make([][2]int, 0, 32)
 	for pos < len(out) {
 		delims, _, err := ExtractDelimiters(out[pos:])
 		if err != nil {
-			break
+			return nil, err
 		}
 		elemSep := delims.Element
 		compSep := delims.Component
 		repSep := delims.Repetition
 		term := delims.Segment
 
+		foundIEA := false
 		for pos < len(out) {
 			idx := bytes.IndexByte(out[pos:], term)
 			var sliceEnd, nextPos int
@@ -65,26 +109,34 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 			if sep := bytes.IndexByte(out[tStart:tEnd], elemSep); sep >= 0 {
 				idEnd = tStart + sep
 			}
-			segIDBytes := out[tStart:idEnd]
-			if len(segIDBytes) == 3 && segIDBytes[0] == 'I' && segIDBytes[1] == 'E' && segIDBytes[2] == 'A' {
+			if rawID := out[tStart:idEnd]; len(rawID) == 3 && rawID[0] == 'I' && rawID[1] == 'E' && rawID[2] == 'A' {
+				foundIEA = true
 				break
 			}
-			if !needsRedaction(segIDBytes) {
+			segID, ok := normalizeRedactSegID(out[tStart:idEnd], term)
+			if !ok {
 				continue
 			}
-			if len(opts.KeepSegments) > 0 && opts.KeepSegments[string(segIDBytes)] {
+			if !needsRedaction([]byte(segID)) {
+				continue
+			}
+			if len(opts.KeepSegments) > 0 && opts.KeepSegments[segID] {
 				continue
 			}
 
 			spansBuf = splitElemSpansInto(spansBuf, out, tStart, tEnd, elemSep)
-			redactSegmentSpans(out, spansBuf, string(segIDBytes), compSep, repSep)
+			redactSegmentSpans(out, spansBuf, segID, compSep, repSep)
+		}
+		if !foundIEA {
+			return nil, errors.New("incomplete X12 interchange: missing IEA trailer")
 		}
 
-		for pos < len(out) && (out[pos] == '\r' || out[pos] == '\n') {
-			pos++
+		pos = skipInterchangeGapIdx(out, pos)
+		if pos >= len(out) {
+			break
 		}
 		if pos+3 > len(out) || out[pos] != 'I' || out[pos+1] != 'S' || out[pos+2] != 'A' {
-			break
+			return nil, errors.New("unparsed trailing data after IEA trailer")
 		}
 	}
 

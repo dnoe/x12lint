@@ -15,22 +15,30 @@ var (
 	ErrLimitsExceeded   = errors.New("X12 structural limit exceeded")
 )
 
-// StripBOMAndLeadingWhitespace removes a leading UTF-8 BOM and leading CR/LF bytes.
-func StripBOMAndLeadingWhitespace(raw []byte) []byte {
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		raw = raw[3:]
-	}
-	for len(raw) > 0 && (raw[0] == '\r' || raw[0] == '\n') {
-		raw = raw[1:]
+// trimInterchangeGap removes leading ASCII whitespace (space, tab, CR, LF)
+// and UTF-8 BOM sequences between or before X12 interchanges.
+func trimInterchangeGap(raw []byte) []byte {
+	for len(raw) > 0 {
+		if raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n' {
+			raw = raw[1:]
+			continue
+		}
+		if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+			raw = raw[3:]
+			continue
+		}
+		break
 	}
 	return raw
 }
 
+// StripBOMAndLeadingWhitespace removes leading UTF-8 BOM and ASCII whitespace bytes.
+func StripBOMAndLeadingWhitespace(raw []byte) []byte {
+	return trimInterchangeGap(raw)
+}
+
 func trimLeadingCRLF(raw []byte) []byte {
-	for len(raw) > 0 && (raw[0] == '\r' || raw[0] == '\n') {
-		raw = raw[1:]
-	}
-	return raw
+	return trimInterchangeGap(raw)
 }
 
 func isAlphaNumOrSpace(b byte) bool {
@@ -202,7 +210,7 @@ func ParseWithLimits(raw []byte, limits ParseLimits) (*Interchange, error) {
 	if err != nil {
 		return nil, err
 	}
-	rest := trimLeadingCRLF(buf[consumed:])
+	rest := trimInterchangeGap(buf[consumed:])
 	if len(rest) > 0 {
 		if len(rest) >= 3 && rest[0] == 'I' && rest[1] == 'S' && rest[2] == 'A' {
 			ic.HasTrailingISA = true
@@ -237,7 +245,7 @@ func ParseAllWithLimits(raw []byte, limits ParseLimits) ([]*Interchange, error) 
 		rem.MaxSegments -= len(ic.RawSegments)
 		rem.MaxTotalElements -= totalElems
 
-		rest := trimLeadingCRLF(buf[consumed:])
+		rest := trimInterchangeGap(buf[consumed:])
 		if len(rest) == 0 {
 			break
 		}
