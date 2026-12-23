@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,5 +189,159 @@ func TestDefaultHTTPClientAndQueryEncoding(t *testing.T) {
 	}
 	if strings.Contains(gotRawQuery, "&inject=") {
 		t.Fatalf("ack parameter was not URL-encoded: %q", gotRawQuery)
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNIT_CPT_CLIAndMCPHardening(t *testing.T) {
+	// 1. callX12HookAPI catches mid-stream read errors and >20 MiB responses.
+	errClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(errReader{err: io.ErrUnexpectedEOF}),
+		}, nil
+	})}
+	var out, errBuf bytes.Buffer
+	t.Setenv("X12HOOK_API_KEY", "x12_live_ok")
+	if code := callX12HookAPI(errClient, "https://example.invalid/v1/parse", "x12_live_ok", "text/plain", "", []byte("x"), &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on mid-stream EOF, got %d (%s)", code, errBuf.String())
+	}
+
+	bigClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(io.LimitReader(strings.NewReader(strings.Repeat("a", (20<<20)+10)), (20<<20)+10)),
+		}, nil
+	})}
+	out.Reset()
+	errBuf.Reset()
+	if code := callX12HookAPI(bigClient, "https://example.invalid/v1/parse", "x12_live_ok", "text/plain", "", []byte("x"), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "exceeds") {
+		t.Fatalf("expected exit 2 on >20MiB response, got %d (%s)", code, errBuf.String())
+	}
+
+	// 2. cmdCheck: -- separator with leading-dash filename, duplicate '-', multi-file JSON array + missing file.
+	dir := t.TempDir()
+	dashFile := filepath.Join(dir, "-dash.x12")
+	validFile := filepath.Join(dir, "valid.x12")
+	if err := os.WriteFile(dashFile, []byte(sampleValid856), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(validFile, []byte(sampleValid856), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldWD, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(oldWD) }()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"check", "--json", "--", "-dash.x12"}, strings.NewReader(""), &out, &errBuf, nil); code != 0 {
+		t.Fatalf("expected exit 0 on -- -dash.x12, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"issues":[]`) {
+		t.Fatalf("expected non-null empty issues array: %s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"check", "-", "-"}, strings.NewReader(sampleValid856), &out, &errBuf, nil); code != 2 {
+		t.Fatalf("expected exit 2 on duplicate stdin '-', got %d", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	missingFile := filepath.Join(dir, "missing.x12")
+	if code := run([]string{"check", "--json", validFile, missingFile}, strings.NewReader(""), &out, &errBuf, nil); code != 2 {
+		t.Fatalf("expected exit 2 when one file is missing in multi-file --json, got %d", code)
+	}
+	var reports []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &reports); err != nil || len(reports) != 2 {
+		t.Fatalf("expected 2-element JSON array for multi-file check, got err=%v out=%s", err, out.String())
+	}
+	if reports[0]["ok"] != true || reports[1]["ok"] != false {
+		t.Fatalf("unexpected multi-file reports: %+v", reports)
+	}
+
+	// 3. cmdCheck auto-streams stdin > 20 MiB without failing with 20 MiB limit.
+	var bigBuf bytes.Buffer
+	const bigTarget = (20 << 20) + 1024
+	for bigBuf.Len() < bigTarget {
+		bigBuf.WriteString(sampleValid856)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"check", "--json", "-"}, bytes.NewReader(bigBuf.Bytes()), &out, &errBuf, nil); code != 0 {
+		t.Fatalf("expected >20MiB stdin to auto-stream cleanly, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+	var streamRep map[string]any
+	if err := json.Unmarshal(out.Bytes(), &streamRep); err != nil || streamRep["stream"] != true || streamRep["ok"] != true {
+		t.Fatalf("expected stream:true ok:true JSON report, got err=%v out=%s", err, out.String())
+	}
+
+	// 4. MCP: oversized line survival, Content-Length framing, JSON-RPC -32600, batch, invalid ack, option forwarding, empty payload, multi-interchange delimiters.
+	var gotQuery string
+	var gotCap string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		gotCap = r.Header.Get("X-Spend-Cap-USD")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer apiSrv.Close()
+	t.Setenv("X12HOOK_API_URL", apiSrv.URL)
+
+	oversized := `{"jsonrpc":"2.0","id":9,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxMCPMessageBytes+32) + `"}}`
+	secondIC := strings.ReplaceAll(strings.ReplaceAll(sampleValid856, "*", "|"), "~", "!")
+	reqs := strings.Join([]string{
+		oversized,
+		`{}`,
+		`{"id":1}`,
+		`[]`,
+		`[{"jsonrpc":"2.0","id":10,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"x12_parse_to_json","arguments":{"x12":` + jsonString(sampleValid856) + `,"ack":"998"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"x12_parse_to_json","arguments":{"x12":` + jsonString(sampleValid856) + `,"ack":"997","strict":true,"profile":"walmart","business_in_ack":true,"spend_cap_usd":"25"}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"x12_generate_from_json","arguments":{"payload":null}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"x12_check_envelope","arguments":{"x12":` + jsonString(sampleValid856+secondIC) + `}}}`,
+	}, "\n") + "\n"
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mcp"}, strings.NewReader(reqs), &out, &errBuf, apiSrv.Client()); code != 0 {
+		t.Fatalf("mcp exited %d: %s", code, errBuf.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 9 {
+		t.Fatalf("expected 9 MCP responses, got %d:\n%s", len(lines), out.String())
+	}
+	for i, want := range []string{"-32600", "-32600", "-32600", "-32600", `"id":10`, "invalid ack", `"isError":false`, "non-empty JSON object", "interchange_delimiters"} {
+		if !strings.Contains(lines[i], want) {
+			t.Fatalf("MCP response[%d] missing %q: %s", i, want, lines[i])
+		}
+	}
+	if !strings.Contains(gotQuery, "ack=997") || !strings.Contains(gotQuery, "strict=true") || !strings.Contains(gotQuery, "profile=walmart") || !strings.Contains(gotQuery, "business_in_ack=true") || gotCap != "25" {
+		t.Fatalf("unexpected forwarded MCP API params query=%q cap=%q", gotQuery, gotCap)
+	}
+
+	// Content-Length framing round-trip.
+	clReq := `{"jsonrpc":"2.0","id":20,"method":"ping"}`
+	framedIn := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(clReq), clReq)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mcp"}, strings.NewReader(framedIn), &out, &errBuf, nil); code != 0 {
+		t.Fatalf("mcp Content-Length exited %d: %s", code, errBuf.String())
+	}
+	if !strings.HasPrefix(out.String(), "Content-Length: ") || !strings.Contains(out.String(), `"id":20`) {
+		t.Fatalf("unexpected Content-Length MCP response: %q", out.String())
 	}
 }

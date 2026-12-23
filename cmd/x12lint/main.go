@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 )
 
 var (
-	version = "0.3.6"
+	version = "0.3.9"
 	commit  = "dev"
 )
 
@@ -170,116 +171,203 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(files) == 0 {
 		files = []string{"-"}
 	}
-	exitCode := 0
+	seenStdin := false
 	for _, path := range files {
-		useStream := *streamMode
-		if !useStream && path != "-" {
-			if fi, err := os.Stat(path); err == nil && fi.Size() > maxInputBytes {
-				useStream = true
-			}
-		}
-		if useStream {
-			var r io.Reader
-			var f *os.File
-			if path == "-" {
-				r = stdin
-			} else {
-				var err error
-				f, err = os.Open(path)
-				if err != nil {
-					fmt.Fprintf(stderr, "read error: %v\n", err)
-					return 2
-				}
-				r = f
-			}
-			rep, err := envelope.StreamValidate(r, envelope.StreamOptions{MaxIssues: *maxIssues})
-			if f != nil {
-				_ = f.Close()
-			}
-			if err != nil {
-				if *jsonOut {
-					_ = json.NewEncoder(stdout).Encode(map[string]any{
-						"file":   path,
-						"stream": true,
-						"ok":     false,
-						"error":  err.Error(),
-					})
-				} else {
-					fmt.Fprintf(stderr, "ERROR (%s): %v\n", path, err)
-				}
-				exitCode = 1
-				continue
-			}
-			hasErr := rep.TotalErrors > 0
-			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{
-					"file":           path,
-					"stream":         true,
-					"ok":             !hasErr,
-					"delimiters":     rep.Delimiters,
-					"bytes":          rep.Bytes,
-					"interchanges":   rep.Interchanges,
-					"groups":         rep.Groups,
-					"sets":           rep.Sets,
-					"segments":       rep.Segments,
-					"claims":         rep.Claims,
-					"service_lines":  rep.ServiceLines,
-					"npis_checked":   rep.NPIsChecked,
-					"total_errors":   rep.TotalErrors,
-					"total_warnings": rep.TotalWarnings,
-					"truncated":      rep.Truncated,
-					"issues":         rep.Issues,
-				})
-			} else {
-				if len(files) > 1 {
-					fmt.Fprintf(stdout, "==> %s <==\n", path)
-				}
-				fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d sets=%d segments=%d claims=%d lines=%d npis=%d bytes=%d\n",
-					rep.Delimiters.ElementStr, rep.Delimiters.CompStr, rep.Delimiters.SegStr,
-					rep.Interchanges, rep.Groups, rep.Sets, rep.Segments, rep.Claims, rep.ServiceLines, rep.NPIsChecked, rep.Bytes)
-				if rep.TotalErrors == 0 && rep.TotalWarnings == 0 {
-					fmt.Fprintln(stdout, "OK: streaming envelope, trailer, HL, NPI, and CLM/SV balance checks passed")
-				} else {
-					for _, iss := range rep.Issues {
-						fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
-					}
-					if rep.Truncated {
-						fmt.Fprintf(stdout, "... truncated (%d total errors, %d total warnings)\n", rep.TotalErrors, rep.TotalWarnings)
-					}
-				}
-			}
-			if hasErr {
-				exitCode = 1
-			}
-			continue
-		}
-
-		var raw []byte
-		var err error
 		if path == "-" {
-			raw, err = readStreamLimited(stdin)
-		} else {
-			raw, err = readFileLimited(path)
+			if seenStdin {
+				fmt.Fprintln(stderr, "usage error: stdin ('-') specified more than once")
+				return 2
+			}
+			seenStdin = true
 		}
-		if err != nil {
-			fmt.Fprintf(stderr, "read error: %v\n", err)
-			return 2
+	}
+
+	multiFile := len(files) > 1
+	var jsonReports []map[string]any
+	exitCode := 0
+
+	emitJSON := func(obj map[string]any) {
+		if multiFile {
+			jsonReports = append(jsonReports, obj)
+			return
 		}
-		ics, err := envelope.ParseAll(raw)
+		_ = json.NewEncoder(stdout).Encode(obj)
+	}
+
+	runStream := func(path string, r io.Reader) {
+		rep, err := envelope.StreamValidate(r, envelope.StreamOptions{MaxIssues: *maxIssues})
 		if err != nil {
 			if *jsonOut {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{
-					"file":  path,
-					"ok":    false,
-					"error": err.Error(),
+				emitJSON(map[string]any{
+					"file":   path,
+					"stream": true,
+					"ok":     false,
+					"error":  err.Error(),
+					"issues": []envelope.Issue{},
 				})
 			} else {
 				fmt.Fprintf(stderr, "ERROR (%s): %v\n", path, err)
 			}
 			exitCode = 1
+			return
+		}
+		issues := rep.Issues
+		if issues == nil {
+			issues = []envelope.Issue{}
+		}
+		hasErr := rep.TotalErrors > 0
+		if *jsonOut {
+			emitJSON(map[string]any{
+				"file":           path,
+				"stream":         true,
+				"ok":             !hasErr,
+				"delimiters":     rep.Delimiters,
+				"bytes":          rep.Bytes,
+				"interchanges":   rep.Interchanges,
+				"groups":         rep.Groups,
+				"sets":           rep.Sets,
+				"segments":       rep.Segments,
+				"claims":         rep.Claims,
+				"service_lines":  rep.ServiceLines,
+				"npis_checked":   rep.NPIsChecked,
+				"total_errors":   rep.TotalErrors,
+				"total_warnings": rep.TotalWarnings,
+				"truncated":      rep.Truncated,
+				"issues":         issues,
+			})
+		} else {
+			if multiFile {
+				fmt.Fprintf(stdout, "==> %s <==\n", path)
+			}
+			fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d sets=%d segments=%d claims=%d lines=%d npis=%d bytes=%d\n",
+				rep.Delimiters.ElementStr, rep.Delimiters.CompStr, rep.Delimiters.SegStr,
+				rep.Interchanges, rep.Groups, rep.Sets, rep.Segments, rep.Claims, rep.ServiceLines, rep.NPIsChecked, rep.Bytes)
+			if rep.TotalErrors == 0 && rep.TotalWarnings == 0 {
+				fmt.Fprintln(stdout, "OK: streaming envelope, trailer, HL, NPI, and CLM/SV balance checks passed")
+			} else {
+				for _, iss := range issues {
+					fmt.Fprintf(stdout, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+				}
+				if rep.Truncated {
+					fmt.Fprintf(stdout, "... truncated (%d total errors, %d total warnings)\n", rep.TotalErrors, rep.TotalWarnings)
+				}
+			}
+		}
+		if hasErr && exitCode == 0 {
+			exitCode = 1
+		}
+	}
+
+	for _, path := range files {
+		useStream := *streamMode
+		var preloaded []byte
+		var openFile *os.File
+
+		if path == "-" {
+			if !useStream {
+				buf, err := io.ReadAll(io.LimitReader(stdin, maxInputBytes+1))
+				if err != nil {
+					if *jsonOut {
+						emitJSON(map[string]any{"file": path, "ok": false, "error": err.Error(), "issues": []envelope.Issue{}})
+						exitCode = 2
+						continue
+					}
+					fmt.Fprintf(stderr, "read error: %v\n", err)
+					return 2
+				}
+				if len(buf) > maxInputBytes {
+					useStream = true
+					runStream(path, io.MultiReader(bytes.NewReader(buf), stdin))
+					continue
+				}
+				preloaded = buf
+			} else {
+				runStream(path, stdin)
+				continue
+			}
+		} else {
+			fi, err := os.Stat(path)
+			if err != nil {
+				if *jsonOut {
+					emitJSON(map[string]any{"file": path, "ok": false, "error": err.Error(), "issues": []envelope.Issue{}})
+					exitCode = 2
+					continue
+				}
+				fmt.Fprintf(stderr, "read error: %v\n", err)
+				return 2
+			}
+			if !useStream && fi.Mode().IsRegular() && fi.Size() > maxInputBytes {
+				useStream = true
+			}
+			openFile, err = os.Open(path)
+			if err != nil {
+				if *jsonOut {
+					emitJSON(map[string]any{"file": path, "ok": false, "error": err.Error(), "issues": []envelope.Issue{}})
+					exitCode = 2
+					continue
+				}
+				fmt.Fprintf(stderr, "read error: %v\n", err)
+				return 2
+			}
+			if useStream {
+				runStream(path, openFile)
+				_ = openFile.Close()
+				continue
+			}
+			if !fi.Mode().IsRegular() {
+				// FIFOs, process substitutions, pipes report size 0: buffer up to limit+1 and auto-stream if larger.
+				buf, rerr := io.ReadAll(io.LimitReader(openFile, maxInputBytes+1))
+				if rerr != nil {
+					_ = openFile.Close()
+					if *jsonOut {
+						emitJSON(map[string]any{"file": path, "ok": false, "error": rerr.Error(), "issues": []envelope.Issue{}})
+						exitCode = 2
+						continue
+					}
+					fmt.Fprintf(stderr, "read error: %v\n", rerr)
+					return 2
+				}
+				if len(buf) > maxInputBytes {
+					runStream(path, io.MultiReader(bytes.NewReader(buf), openFile))
+					_ = openFile.Close()
+					continue
+				}
+				preloaded = buf
+				_ = openFile.Close()
+			} else {
+				buf, rerr := readStreamLimited(openFile)
+				_ = openFile.Close()
+				if rerr != nil {
+					if *jsonOut {
+						emitJSON(map[string]any{"file": path, "ok": false, "error": rerr.Error(), "issues": []envelope.Issue{}})
+						exitCode = 2
+						continue
+					}
+					fmt.Fprintf(stderr, "read error: %v\n", rerr)
+					return 2
+				}
+				preloaded = buf
+			}
+		}
+
+		ics, err := envelope.ParseAll(preloaded)
+		if err != nil {
+			if *jsonOut {
+				emitJSON(map[string]any{
+					"file":   path,
+					"ok":     false,
+					"error":  err.Error(),
+					"issues": []envelope.Issue{},
+				})
+			} else {
+				fmt.Fprintf(stderr, "ERROR (%s): %v\n", path, err)
+			}
+			if exitCode == 0 {
+				exitCode = 1
+			}
 			continue
 		}
-		var issues []envelope.Issue
+		issues := []envelope.Issue{}
 		totalGroups := 0
 		totalBytes := 0
 		for _, ic := range ics {
@@ -289,16 +377,24 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		hasErr := envelope.HasErrors(issues)
 		if *jsonOut {
-			_ = json.NewEncoder(stdout).Encode(map[string]any{
+			repObj := map[string]any{
 				"file":         path,
 				"ok":           !hasErr,
 				"delimiters":   ics[0].Delimiters,
 				"interchanges": len(ics),
 				"groups":       totalGroups,
 				"issues":       issues,
-			})
+			}
+			if len(ics) > 1 {
+				delimsList := make([]envelope.Delimiters, len(ics))
+				for i, ic := range ics {
+					delimsList[i] = ic.Delimiters
+				}
+				repObj["interchange_delimiters"] = delimsList
+			}
+			emitJSON(repObj)
 		} else {
-			if len(files) > 1 {
+			if multiFile {
 				fmt.Fprintf(stdout, "==> %s <==\n", path)
 			}
 			fmt.Fprintf(stdout, "ISA elem=%q comp=%q seg=%q interchanges=%d groups=%d bytes=%d\n",
@@ -311,9 +407,15 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		if hasErr {
+		if hasErr && exitCode == 0 {
 			exitCode = 1
 		}
+	}
+	if *jsonOut && multiFile {
+		if jsonReports == nil {
+			jsonReports = []map[string]any{}
+		}
+		_ = json.NewEncoder(stdout).Encode(jsonReports)
 	}
 	return exitCode
 }
@@ -524,8 +626,17 @@ func callX12HookAPI(client *http.Client, targetURL, apiKey, contentType, spendCa
 		fmt.Fprintf(stderr, "API error: %v\n", err)
 		return 2
 	}
+	const maxAPIResponseBytes = 20 << 20
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
+	if readErr != nil {
+		fmt.Fprintf(stderr, "response read error: %v\n", readErr)
+		return 2
+	}
+	if len(respBody) > maxAPIResponseBytes {
+		fmt.Fprintf(stderr, "response exceeds %d MiB limit\n", maxAPIResponseBytes>>20)
+		return 2
+	}
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -570,39 +681,224 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+const maxMCPMessageBytes = 32 << 20
+
+func readMCPMessage(r *bufio.Reader) (payload []byte, framed bool, tooLarge bool, err error) {
+	for {
+		line, isPrefix, rerr := r.ReadLine()
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) && len(line) == 0 {
+				return nil, false, false, io.EOF
+			}
+			return nil, false, false, rerr
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 && !isPrefix {
+			continue
+		}
+		// Detect Content-Length header framing (LSP / MCP stdio variant).
+		lower := bytes.ToLower(trimmed)
+		if !isPrefix && bytes.HasPrefix(lower, []byte("content-length:")) {
+			clStr := strings.TrimSpace(string(trimmed[len("content-length:"):]))
+			cl, convErr := strconv.ParseInt(clStr, 10, 64)
+			if convErr != nil || cl < 0 {
+				// Drain remaining headers until blank line.
+				for {
+					hdr, hPrefix, herr := r.ReadLine()
+					if herr != nil {
+						return nil, true, false, herr
+					}
+					if !hPrefix && len(bytes.TrimSpace(hdr)) == 0 {
+						break
+					}
+				}
+				return nil, true, false, errors.New("invalid Content-Length header")
+			}
+			for {
+				hdr, hPrefix, herr := r.ReadLine()
+				if herr != nil {
+					return nil, true, false, herr
+				}
+				if !hPrefix && len(bytes.TrimSpace(hdr)) == 0 {
+					break
+				}
+			}
+			if cl > maxMCPMessageBytes {
+				if _, cerr := io.CopyN(io.Discard, r, cl); cerr != nil {
+					return nil, true, true, cerr
+				}
+				return nil, true, true, nil
+			}
+			buf := make([]byte, cl)
+			if _, rfullErr := io.ReadFull(r, buf); rfullErr != nil {
+				return nil, true, false, rfullErr
+			}
+			return bytes.TrimSpace(buf), true, false, nil
+		}
+
+		// NDJSON line framing: accumulate until !isPrefix without killing the server on oversized lines.
+		var buf bytes.Buffer
+		oversized := false
+		buf.Write(line)
+		if buf.Len() > maxMCPMessageBytes {
+			oversized = true
+			buf.Reset()
+		}
+		for isPrefix {
+			chunk, more, cerr := r.ReadLine()
+			if cerr != nil {
+				if errors.Is(cerr, io.EOF) {
+					if oversized {
+						return nil, false, true, nil
+					}
+					return bytes.TrimSpace(buf.Bytes()), false, false, nil
+				}
+				return nil, false, oversized, cerr
+			}
+			if !oversized {
+				if buf.Len()+len(chunk) > maxMCPMessageBytes {
+					oversized = true
+					buf.Reset()
+				} else {
+					buf.Write(chunk)
+				}
+			}
+			isPrefix = more
+		}
+		if oversized {
+			return nil, false, true, nil
+		}
+		return bytes.TrimSpace(buf.Bytes()), false, false, nil
+	}
+}
+
+func writeMCPMessage(w io.Writer, payload []byte, framed bool) {
+	if framed {
+		fmt.Fprintf(w, "Content-Length: %d\r\n\r\n", len(payload))
+		_, _ = w.Write(payload)
+		return
+	}
+	_, _ = w.Write(payload)
+	_, _ = w.Write([]byte{'\n'})
+}
+
+func processMCPItem(raw json.RawMessage, client *http.Client) *rpcResponse {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32600, Message: "invalid request"},
+		}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32700, Message: "parse error"},
+		}
+	}
+	var req rpcRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32600, Message: "invalid request"},
+		}
+	}
+	rawID, hasID := fields["id"]
+	errID := json.RawMessage("null")
+	if hasID && len(bytes.TrimSpace(rawID)) > 0 {
+		errID = rawID
+	}
+	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
+		return &rpcResponse{
+			JSONRPC: "2.0",
+			ID:      errID,
+			Error:   &rpcError{Code: -32600, Message: "invalid request"},
+		}
+	}
+	if req.Method == "notifications/initialized" || !hasID || len(bytes.TrimSpace(rawID)) == 0 {
+		return nil
+	}
+	resp := handleMCPRequest(req, client)
+	return &resp
+}
+
 func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, client *http.Client) int {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
-	scanner := bufio.NewScanner(stdin)
-	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	enc := json.NewEncoder(stdout)
+	reader := bufio.NewReaderSize(stdin, 64*1024)
 
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
+	for {
+		msg, framed, tooLarge, err := readMCPMessage(reader)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0
+			}
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				fmt.Fprintf(stderr, "mcp stdin error: %v\n", err)
+				return 2
+			}
+			b, _ := json.Marshal(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &rpcError{Code: -32700, Message: err.Error()},
+			})
+			writeMCPMessage(stdout, b, framed)
 			continue
 		}
-		var req rpcRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			_ = enc.Encode(rpcResponse{
+		if tooLarge {
+			b, _ := json.Marshal(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &rpcError{Code: -32600, Message: "request exceeds maximum size"},
+			})
+			writeMCPMessage(stdout, b, framed)
+			continue
+		}
+		if len(msg) == 0 {
+			continue
+		}
+		if !json.Valid(msg) {
+			b, _ := json.Marshal(rpcResponse{
 				JSONRPC: "2.0",
 				ID:      json.RawMessage("null"),
 				Error:   &rpcError{Code: -32700, Message: "parse error"},
 			})
+			writeMCPMessage(stdout, b, framed)
 			continue
 		}
-		if req.Method == "notifications/initialized" || len(req.ID) == 0 {
+		if msg[0] == '[' {
+			var batch []json.RawMessage
+			if err := json.Unmarshal(msg, &batch); err != nil || len(batch) == 0 {
+				b, _ := json.Marshal(rpcResponse{
+					JSONRPC: "2.0",
+					ID:      json.RawMessage("null"),
+					Error:   &rpcError{Code: -32600, Message: "invalid request"},
+				})
+				writeMCPMessage(stdout, b, framed)
+				continue
+			}
+			var resps []rpcResponse
+			for _, item := range batch {
+				if r := processMCPItem(item, client); r != nil {
+					resps = append(resps, *r)
+				}
+			}
+			if len(resps) > 0 {
+				b, _ := json.Marshal(resps)
+				writeMCPMessage(stdout, b, framed)
+			}
 			continue
 		}
-		resp := handleMCPRequest(req, client)
-		_ = enc.Encode(resp)
+		if r := processMCPItem(msg, client); r != nil {
+			b, _ := json.Marshal(*r)
+			writeMCPMessage(stdout, b, framed)
+		}
 	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		fmt.Fprintf(stderr, "mcp stdin error: %v\n", err)
-		return 2
-	}
-	return 0
 }
 
 func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
@@ -663,8 +959,12 @@ func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"x12": map[string]any{"type": "string", "description": "Raw X12 payload"},
-								"ack": map[string]any{"type": "string", "description": "Optional ack format: 997 or 999"},
+								"x12":             map[string]any{"type": "string", "description": "Raw X12 payload"},
+								"ack":             map[string]any{"type": "string", "description": "Optional ack format: 997 or 999"},
+								"strict":          map[string]any{"type": "boolean", "description": "Optional strict syntax validation mode"},
+								"profile":         map[string]any{"type": "string", "description": "Optional retailer profile (walmart, target, amazon, homedepot)"},
+								"business_in_ack": map[string]any{"type": "boolean", "description": "Optional flag to include business errors in 997/999 ack"},
+								"spend_cap_usd":   map[string]any{"type": "string", "description": "Optional X-Spend-Cap-USD header"},
 							},
 							"required": []string{"x12"},
 						},
@@ -675,7 +975,8 @@ func handleMCPRequest(req rpcRequest, client *http.Client) rpcResponse {
 						"inputSchema": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
-								"payload": map[string]any{"type": "object", "description": "Canonical JSON generate request"},
+								"payload":       map[string]any{"type": "object", "description": "Canonical JSON generate request"},
+								"spend_cap_usd": map[string]any{"type": "string", "description": "Optional X-Spend-Cap-USD header"},
 							},
 							"required": []string{"payload"},
 						},
@@ -727,19 +1028,27 @@ func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) 
 		if err != nil {
 			return mcpTextResult(fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error()), true)
 		}
-		var issues []envelope.Issue
+		issues := []envelope.Issue{}
 		totalGroups := 0
 		for _, ic := range ics {
 			totalGroups += len(ic.Groups)
 			issues = append(issues, envelope.Validate(ic)...)
 		}
-		out, _ := json.MarshalIndent(map[string]any{
+		res := map[string]any{
 			"ok":           !envelope.HasErrors(issues),
 			"interchanges": len(ics),
 			"delimiters":   ics[0].Delimiters,
 			"groups":       totalGroups,
 			"issues":       issues,
-		}, "", "  ")
+		}
+		if len(ics) > 1 {
+			delimsList := make([]envelope.Delimiters, len(ics))
+			for i, ic := range ics {
+				delimsList[i] = ic.Delimiters
+			}
+			res["interchange_delimiters"] = delimsList
+		}
+		out, _ := json.MarshalIndent(res, "", "  ")
 		return mcpTextResult(string(out), envelope.HasErrors(issues))
 
 	case "x12_redact_fixture":
@@ -765,36 +1074,63 @@ func dispatchMCPTool(name string, rawArgs json.RawMessage, client *http.Client) 
 		}
 		var targetPath string
 		var ctype string
+		var spendCap string
 		var body []byte
 		if name == "x12_parse_to_json" {
 			var args struct {
-				X12 string `json:"x12"`
-				Ack string `json:"ack"`
+				X12           string `json:"x12"`
+				Ack           string `json:"ack"`
+				Strict        bool   `json:"strict"`
+				Profile       string `json:"profile"`
+				BusinessInAck bool   `json:"business_in_ack"`
+				SpendCapUSD   string `json:"spend_cap_usd"`
 			}
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return mcpTextResult("invalid arguments: "+err.Error(), true)
 			}
-			targetPath = "/v1/parse"
-			if args.Ack == "997" || args.Ack == "999" {
-				q := url.Values{}
-				q.Set("ack", args.Ack)
-				targetPath += "?" + q.Encode()
+			ackVal := strings.TrimSpace(args.Ack)
+			if ackVal != "" && ackVal != "997" && ackVal != "999" {
+				return mcpTextResult(fmt.Sprintf("invalid ack value %q (must be \"997\" or \"999\")", ackVal), true)
 			}
+			targetPath = "/v1/parse"
+			q := url.Values{}
+			if ackVal != "" {
+				q.Set("ack", ackVal)
+			}
+			if args.Strict {
+				q.Set("strict", "true")
+			}
+			if p := strings.TrimSpace(args.Profile); p != "" {
+				q.Set("profile", p)
+			}
+			if args.BusinessInAck {
+				q.Set("business_in_ack", "true")
+			}
+			if encQ := q.Encode(); encQ != "" {
+				targetPath += "?" + encQ
+			}
+			spendCap = strings.TrimSpace(args.SpendCapUSD)
 			ctype = "text/plain; charset=utf-8"
 			body = []byte(args.X12)
 		} else {
 			var args struct {
-				Payload json.RawMessage `json:"payload"`
+				Payload     json.RawMessage `json:"payload"`
+				SpendCapUSD string          `json:"spend_cap_usd"`
 			}
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return mcpTextResult("invalid arguments: "+err.Error(), true)
 			}
+			trimmedPayload := bytes.TrimSpace(args.Payload)
+			if len(trimmedPayload) == 0 || bytes.Equal(trimmedPayload, []byte("null")) || trimmedPayload[0] != '{' {
+				return mcpTextResult("invalid arguments: payload must be a non-empty JSON object", true)
+			}
+			spendCap = strings.TrimSpace(args.SpendCapUSD)
 			targetPath = "/v1/generate"
 			ctype = "application/json"
-			body = args.Payload
+			body = trimmedPayload
 		}
 		var outBuf, errBuf bytes.Buffer
-		code := callX12HookAPI(client, apiEndpoint("")+targetPath, apiKey, ctype, "", body, &outBuf, &errBuf)
+		code := callX12HookAPI(client, apiEndpoint("")+targetPath, apiKey, ctype, spendCap, body, &outBuf, &errBuf)
 		if code != 0 {
 			return mcpTextResult(errBuf.String(), true)
 		}

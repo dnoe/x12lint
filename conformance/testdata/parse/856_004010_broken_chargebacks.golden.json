@@ -1,5 +1,5 @@
 {
-  "ack_status": "E",
+  "ack_status": "R",
   "ack_type": "997",
   "ack_x12": "ISA*00*          *00*          *01*006949550      *ZZ*ACMESUPPLIER   *260101*0000*U*00401*000000777*0*P*>~\nGS*FA*006949550*ACMESUPPLIER*20260101*0000*777*X*004010~\nST*997*0001~\nAK1*SH*2008~\nAK2*856*0001~\nAK3*MAN*7**8~\nAK4*2*87*7*000012345600000019~\nAK3*HL*8**8~\nAK4*2*734*7*99~\nAK5*R*5*4~\nAK9*R*1*1*0~\nSE*10*0001~\nGE*1*777~\nIEA*1*000000777~\n",
   "billable_units": 1,

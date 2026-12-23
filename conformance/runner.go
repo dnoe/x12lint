@@ -142,7 +142,7 @@ func Run(ctx context.Context, cfg Config) (*SuiteReport, error) {
 
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
-		ua = "x12conform/0.3.0"
+		ua = "x12conform/0.3.9"
 	}
 
 	r := &runner{
@@ -366,9 +366,16 @@ func (r *runner) doReq(c *http.Client, method, fullURL string, body []byte, auth
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	const maxConformanceRespBytes = 20 << 20
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Header, raw, err
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxConformanceRespBytes+1))
+	if err != nil {
+		return resp.StatusCode, resp.Header, nil, err
+	}
+	if len(raw) > maxConformanceRespBytes {
+		return resp.StatusCode, resp.Header, nil, fmt.Errorf("response body exceeds %d MiB limit", maxConformanceRespBytes>>20)
+	}
+	return resp.StatusCode, resp.Header, raw, nil
 }
 
 func (r *runner) fetchUsage() (*UsageSnapshot, error) {
@@ -491,13 +498,19 @@ func (r *runner) buildPublicCases() []namedCase {
 			name: "public/web_discovery_and_budget",
 			fn: func() (int, int64, string, string, error) {
 				gzHdr := map[string]string{"Accept-Encoding": "gzip"}
-				c1, _, htmlGz, err := r.doReq(r.client, http.MethodGet, r.cfg.WebURL+"/", nil, false, gzHdr)
+				c1, h1, htmlGz, err := r.doReq(r.client, http.MethodGet, r.cfg.WebURL+"/", nil, false, gzHdr)
 				if err != nil || c1 != 200 {
 					return c1, 0, "", "", fmt.Errorf("GET / status=%d err=%v", c1, err)
 				}
-				c2, _, jsGz, err := r.doReq(r.client, http.MethodGet, r.cfg.WebURL+"/inspector.js", nil, false, gzHdr)
+				if !strings.Contains(strings.ToLower(h1.Get("Content-Encoding")), "gzip") || len(htmlGz) < 2 || htmlGz[0] != 0x1f || htmlGz[1] != 0x8b {
+					return c1, 0, "", "", fmt.Errorf("GET / expected gzip Content-Encoding and magic bytes, got %q (%d B)", h1.Get("Content-Encoding"), len(htmlGz))
+				}
+				c2, h2, jsGz, err := r.doReq(r.client, http.MethodGet, r.cfg.WebURL+"/inspector.js", nil, false, gzHdr)
 				if err != nil || c2 != 200 {
 					return c2, 0, "", "", fmt.Errorf("GET /inspector.js status=%d err=%v", c2, err)
+				}
+				if !strings.Contains(strings.ToLower(h2.Get("Content-Encoding")), "gzip") || len(jsGz) < 2 || jsGz[0] != 0x1f || jsGz[1] != 0x8b {
+					return c2, 0, "", "", fmt.Errorf("GET /inspector.js expected gzip Content-Encoding and magic bytes, got %q (%d B)", h2.Get("Content-Encoding"), len(jsGz))
 				}
 				if len(htmlGz)+len(jsGz) >= 38*1024 {
 					return 200, 0, "", "", fmt.Errorf("cold gzipped landing payload (%d + %d = %d B) exceeds 38 KiB budget", len(htmlGz), len(jsGz), len(htmlGz)+len(jsGz))

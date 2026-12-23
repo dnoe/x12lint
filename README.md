@@ -64,7 +64,7 @@ jobs:
 | --- | --- | --- | --- |
 | `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
 | `extra-args` | No | `""` | Additional flags passed to `x12lint check`. |
-| `version` | No | `latest` | Release tag (e.g. `v0.3.3`), `latest`, or `source` to build from source. |
+| `version` | No | `latest` | Release tag (e.g. `v0.3.9`), `latest`, or `source` to build from source. |
 
 ## Protocol Conformance Suite (`x12conform` & `conformance`)
 
@@ -126,9 +126,9 @@ go run ./cmd/gen837 --size-mb 1024 --inject-errors 3 --out /tmp/bench_1gb.edi
 
 | Capability | `x12lint` (MIT CLI / GitHub Action / MCP, `$0`) | [`x12hook.dev`](https://x12hook.dev) Hosted API |
 | --- | --- | --- |
-| Best for | Offline CI/CD linting (`dnoe/x12lint@v0`), ISA/GS/ST checks, 856 `HL` ASCII trees, byte-preserving PII redaction & `x12lint mcp` | Production X12 `850`/`855`/`856`/`810`/`940`/`945`/`204`/`214` <-> Domain JSON & `997`/`999` Acks |
-| Hosted Capabilities | Structural validation & redaction only | Deterministic Domain JSON (`/v1/parse`), raw X12 serialization (`/v1/generate`), standalone `/v1/ack`, optional Connected EDI Suite (`+$29/mo` over AS2 from `$68/mo`) |
-| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 sets/mo); `$9/mo` (`$90/yr`) base (1,500 sets incl. + `$0.008 -> $0.0015`/set); `$0/yr` SaaS/OEM embedding |
+| Best for | Offline CI/CD linting (`dnoe/x12lint@v0`), ISA/GS/ST checks, 856 `HL` ASCII trees, byte-preserving PII redaction & `x12lint mcp` | Production X12 `850`/`855`/`856`/`810`/`940`/`945`/`204`/`214`/commercial `820`/`846`/`860`/`865`/`753`/`754`/inbound & outbound `997`/`999` <-> Domain JSON & Acks (16 sets) |
+| Hosted Capabilities | Structural validation & redaction only | Deterministic Domain JSON (`/v1/parse`), raw X12 serialization (`/v1/generate`), standalone `/v1/ack`, optional Connected EDI Suite (`+$29/mo` over `as2hook.dev` `$49/mo`, from `$78/mo`) |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 sets/mo); `$39/mo` (`$390/yr`) Metered Pro (2,500 sets incl., single-org); `$199/mo` (`$1,990/yr`) Platform/OEM (50,000 sets incl., SaaS/OEM embedding) |
 
 ## Exit Codes (`x12lint`)
 

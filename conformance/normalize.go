@@ -105,10 +105,18 @@ func NormalizeAckX12(raw string) (string, error) {
 	rest := raw
 	icIdx := 0
 	for len(rest) > 0 {
-		// Copy leading CR/LF whitespace before an interchange verbatim.
+		// Copy leading UTF-8 BOM and ASCII whitespace before/between interchanges.
 		lead := 0
-		for lead < len(rest) && (rest[lead] == '\r' || rest[lead] == '\n') {
-			lead++
+		for lead < len(rest) {
+			if strings.HasPrefix(rest[lead:], "\xef\xbb\xbf") {
+				lead += 3
+				continue
+			}
+			if rest[lead] == ' ' || rest[lead] == '\t' || rest[lead] == '\r' || rest[lead] == '\n' {
+				lead++
+				continue
+			}
+			break
 		}
 		if lead > 0 {
 			out.WriteString(rest[:lead])
@@ -174,7 +182,7 @@ func NormalizeAckX12(raw string) (string, error) {
 				if !isDigitsASCII(elems[4], 8) {
 					return "", fmt.Errorf("invalid GS04 date %q", elems[4])
 				}
-				if !isDigitsASCII(elems[5], 4) {
+				if !isDigitsASCII(elems[5], 4) && !isDigitsASCII(elems[5], 6) && !isDigitsASCII(elems[5], 7) && !isDigitsASCII(elems[5], 8) {
 					return "", fmt.Errorf("invalid GS05 time %q", elems[5])
 				}
 				elems[4] = "20260101"

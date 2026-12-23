@@ -29,7 +29,9 @@
             "status_label": "CARRIER_DEPARTED_PICKUP",
             "time": "1815",
             "timezone": "ET",
-            "weight_lbs": 412
+            "weight": 412,
+            "weight_lbs": 412,
+            "weight_unit": "L"
           },
           {
             "assign_number": "2",

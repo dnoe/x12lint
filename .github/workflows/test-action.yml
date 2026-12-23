@@ -15,6 +15,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Run x12lint action (source build)
+        id: lint_source
+        uses: ./
+        with:
+          files: |
+            conformance/testdata/parse/850_004010_basic.x12
+            conformance/testdata/parse/856_004010_sopi_clean.x12
+          version: source
+
+      - name: Verify source action outputs
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint_source.outputs.checked }}
+          FAILED: ${{ steps.lint_source.outputs.failed }}
+        run: |
+          echo "source checked=${CHECKED} failed=${FAILED}"
+          test "${CHECKED}" = "2"
+          test "${FAILED}" = "0"
+
       - name: Run x12lint action (latest release)
         id: lint
         uses: ./
@@ -30,6 +49,6 @@ jobs:
           CHECKED: ${{ steps.lint.outputs.checked }}
           FAILED: ${{ steps.lint.outputs.failed }}
         run: |
-          echo "checked=${CHECKED} failed=${FAILED}"
+          echo "latest checked=${CHECKED} failed=${FAILED}"
           test "${CHECKED}" = "2"
           test "${FAILED}" = "0"

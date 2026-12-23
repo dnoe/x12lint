@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Release version tag (e.g. `v0.3.3`), `latest`, or `source` to build from the action repository."
+    description: "Release version tag (e.g. `v0.3.9`), `latest`, or `source` to build from the action repository."
     required: false
     default: "latest"
 
@@ -40,10 +40,18 @@ runs:
         set -euo pipefail
         REPO="dnoe/x12lint"
         BIN_NAME="x12lint"
-        BIN_DIR="${RUNNER_TEMP:-/tmp}/${BIN_NAME}-bin"
+        case "${INPUT_VERSION}" in
+          ""|latest|source) ;;
+          *)
+            if ! [[ "${INPUT_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid version input '${INPUT_VERSION}'. Expected 'latest', 'source', or a semver tag like 'v0.3.9'."
+              exit 1
+            fi
+            ;;
+        esac
+        BIN_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/${BIN_NAME}-bin.XXXXXX")"
         TMP_DIR="$(mktemp -d)"
         trap 'rm -rf "$TMP_DIR"' EXIT
-        mkdir -p "$BIN_DIR"
 
         if [ "$INPUT_VERSION" = "source" ]; then
           (cd "$ACTION_PATH" && go build -o "$BIN_DIR/$BIN_NAME" "./cmd/$BIN_NAME")
@@ -197,6 +205,9 @@ runs:
         bin_version = os.environ.get("BIN_VERSION", "")
         raw_files = os.environ.get("INPUT_FILES", "")
         extra_args = shlex.split(os.environ.get("INPUT_EXTRA_ARGS", ""))
+        if "--" in extra_args:
+            print("::error::extra-args must not contain '--'; the action inserts '--' before file paths automatically.")
+            sys.exit(1)
 
         targets = expand_targets(raw_files)
         if not targets:
@@ -209,7 +220,7 @@ runs:
 
         for path in targets:
             checked += 1
-            cmd = [bin_path, "check", "--json", *extra_args, path]
+            cmd = [bin_path, "check", "--json", *extra_args, "--", path]
             proc = subprocess.run(cmd, capture_output=True, text=True)
 
             data = None

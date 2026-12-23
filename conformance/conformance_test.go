@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -167,5 +169,60 @@ func TestLiveConformance(t *testing.T) {
 	t.Log("\n" + FormatText(rep))
 	if rep.Failed > 0 {
 		t.Fatalf("%d conformance case(s) failed", rep.Failed)
+	}
+}
+
+func TestNIT_CPT_NormalizeAndRunnerChecks(t *testing.T) {
+	// BOM-prefixed ack with 6-digit, 7-digit, and 8-digit GS05 times.
+	for _, gs05 := range []string{"143509", "1435091", "14350912"} {
+		ack := "\xef\xbb\xbfISA*00*          *00*          *ZZ*TARGET         *ZZ*ACME           *261209*1435*U*00401*000000777*0*P*>~\n" +
+			"GS*FA*TARGET*ACME*20261209*" + gs05 + "*777*X*004010~\n" +
+			"ST*997*0001~\nAK1*PO*400~\nAK2*850*0001~\nAK5*A~\nAK9*A*1*1*1~\nSE*6*0001~\nGE*1*777~\nIEA*1*000000777~\n"
+		norm, err := NormalizeAckX12(ack)
+		if err != nil {
+			t.Fatalf("NormalizeAckX12(GS05=%s) failed: %v", gs05, err)
+		}
+		if !strings.Contains(norm, "*260101*0000*U*") || !strings.Contains(norm, "*20260101*0000*777*") {
+			t.Fatalf("BOM/GS05=%s not normalized:\n%s", gs05, norm)
+		}
+	}
+
+	// web_discovery_and_budget must fail when server ignores Accept-Encoding: gzip.
+	uncompressedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/openapi.json":
+			_, _ = w.Write([]byte(`{"paths":{}}`))
+		default:
+			_, _ = w.Write([]byte("plain text not gzipped"))
+		}
+	}))
+	defer uncompressedSrv.Close()
+
+	rep, err := Run(context.Background(), Config{
+		BaseURL:  uncompressedSrv.URL,
+		WebURL:   uncompressedSrv.URL,
+		Profiles: []string{"public"},
+		Filter:   "web_discovery_and_budget",
+	})
+	if err != nil {
+		t.Fatalf("Run unexpected error: %v", err)
+	}
+	if rep.Failed != 1 {
+		t.Fatalf("expected web_discovery_and_budget to fail on uncompressed body, got %+v", rep)
+	}
+
+	// doReq must fail on oversized (>20 MiB) response.
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := strings.Repeat("x", 1024*1024)
+		for i := 0; i < 21; i++ {
+			_, _ = w.Write([]byte(chunk))
+		}
+	}))
+	defer bigSrv.Close()
+	rn := &runner{ctx: context.Background(), client: bigSrv.Client(), ua: "test"}
+	if _, _, _, err := rn.doReq(bigSrv.Client(), http.MethodGet, bigSrv.URL, nil, false, nil); err == nil {
+		t.Fatalf("expected doReq to reject >20 MiB response")
 	}
 }

@@ -44,7 +44,7 @@
             "status_code": "CC",
             "uom": "EA",
             "upc": "098765432109",
-            "variance_qty": -1
+            "variance_qty": 1
           }
         ],
         "parties": [
