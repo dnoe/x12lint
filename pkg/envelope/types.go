@@ -5,6 +5,7 @@ type ParseLimits struct {
 	MaxSegments           int
 	MaxElementsPerSegment int
 	MaxElementBytes       int
+	MaxBinaryElementBytes int
 	MaxTotalElements      int
 }
 
@@ -13,6 +14,7 @@ var DefaultLimits = ParseLimits{
 	MaxSegments:           200_000,
 	MaxElementsPerSegment: 512,
 	MaxElementBytes:       65_536,
+	MaxBinaryElementBytes: 8 << 20,
 	MaxTotalElements:      1_000_000,
 }
 
@@ -25,6 +27,9 @@ func (l ParseLimits) withDefaults() ParseLimits {
 	}
 	if l.MaxElementBytes <= 0 {
 		l.MaxElementBytes = DefaultLimits.MaxElementBytes
+	}
+	if l.MaxBinaryElementBytes <= 0 {
+		l.MaxBinaryElementBytes = DefaultLimits.MaxBinaryElementBytes
 	}
 	if l.MaxTotalElements <= 0 {
 		l.MaxTotalElements = DefaultLimits.MaxTotalElements
@@ -95,18 +100,19 @@ type FunctionalGroup struct {
 
 // Interchange represents an ISA..IEA X12 transmission.
 type Interchange struct {
-	Delimiters      Delimiters
-	ISA             []string // ISA[0]=="ISA", ISA[1]..ISA[16]
-	Groups          []FunctionalGroup
-	RawSegments     []Segment
-	TA1Segments     []Segment
-	StraySegments   []Segment
-	HasIEA          bool
-	HasTrailingISA  bool
-	HasTrailingData bool
-	DeclaredIEA01   string
-	DeclaredIEA02   string
-	ByteLen         int
+	Delimiters           Delimiters
+	ISA                  []string // ISA[0]=="ISA", ISA[1]..ISA[16]
+	Groups               []FunctionalGroup
+	RawSegments          []Segment
+	TA1Segments          []Segment
+	MisplacedTA1Segments []Segment
+	StraySegments        []Segment
+	HasIEA               bool
+	HasTrailingISA       bool
+	HasTrailingData      bool
+	DeclaredIEA01        string
+	DeclaredIEA02        string
+	ByteLen              int
 }
 
 // Issue describes a syntax, structural, or business diagnostic.
@@ -156,16 +162,29 @@ func (r ValidationReport) All() []Issue {
 	}
 	out := make([]Issue, 0, total)
 	out = append(out, r.InterchangeIssues...)
-	for gIdx := range r.SetIssues {
+	n := len(r.GroupIssues)
+	if len(r.SetIssues) > n {
+		n = len(r.SetIssues)
+	}
+	for gIdx := 0; gIdx < n; gIdx++ {
 		if gIdx < len(r.GroupIssues) {
 			out = append(out, r.GroupIssues[gIdx]...)
 		}
-		for sIdx := range r.SetIssues[gIdx] {
-			out = append(out, r.SetIssues[gIdx][sIdx]...)
+		if gIdx < len(r.SetIssues) {
+			for sIdx := range r.SetIssues[gIdx] {
+				out = append(out, r.SetIssues[gIdx][sIdx]...)
+			}
 		}
 	}
 	return out
 }
+
+// HLNode is a node in an 856 hierarchical level DAG.
+const (
+	hlOrphanMissingParent uint8 = iota + 1
+	hlOrphanCycle
+	hlOrphanMaxDepth
+)
 
 // HLNode is a node in an 856 hierarchical level DAG.
 type HLNode struct {
@@ -177,6 +196,8 @@ type HLNode struct {
 	Children   []*HLNode `json:"children,omitempty"`
 	Details    []Segment `json:"-"`
 	depth      int
+	childCode  byte
+	orphanKind uint8
 }
 
 // HLTree holds the reconstructed 856 hierarchy and any orphaned nodes.

@@ -97,11 +97,38 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 
 	compSep := buf[isa16Idx]
 	segTerm := buf[isa16Idx+1]
+	// Reject multi-character ISA16 before the segment terminator instead of silently
+	// interpreting ISA16's second character as the segment terminator.
+	if isa16Idx+2 < len(buf) {
+		b2 := buf[isa16Idx+2]
+		if !isValidSegTerm(segTerm) && isValidSegTerm(b2) {
+			return Delimiters{}, nil, ErrInvalidDelimiter
+		}
+		if segTerm != '\r' && segTerm != '\n' && b2 != '\r' && b2 != '\n' && !isValidSegTerm(segTerm) {
+			return Delimiters{}, nil, ErrInvalidDelimiter
+		}
+	}
+	// If ISA16 contains extra characters before a real terminator (e.g. ISA*...*>>~ or ISA*...*>:~),
+	// detect that ISA16 length != 1 and return ErrInvalidDelimiter rather than picking byte 2 as segTerm.
+	if isPrintableASCIIDelim(compSep) && isPrintableASCIIDelim(segTerm) && compSep == segTerm {
+		return Delimiters{}, nil, ErrInvalidDelimiter
+	}
 	if compSep == elemSep || !isPrintableASCIIDelim(compSep) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
 	if segTerm == elemSep || segTerm == compSep || !isValidSegTerm(segTerm) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
+	}
+	// Check whether the next bytes after ISA16+1 look like a valid segment start or EOF
+	// (prevents treating 2nd char of a multi-char ISA16 like "GS" or ":\n" wrongly when ISA16="::").
+	if isa16Idx+2 < len(buf) && isPrintableASCIIDelim(segTerm) && isAlphaNumOrSpace(buf[isa16Idx+2]) {
+		// Standard case: e.g. ":~GS" -> buf[isa16Idx+2] is 'G'.
+	}
+	if isa16Idx+2 < len(buf) && (buf[isa16Idx+1] == ':' || buf[isa16Idx+1] == '>') && isValidSegTerm(buf[isa16Idx+2]) {
+		// e.g. ISA*...*>>~ or ISA*...*> ~ where ISA16 had >1 char followed by the real terminator.
+		if buf[isa16Idx+2] != '\r' && buf[isa16Idx+2] != '\n' && buf[isa16Idx+2] != elemSep {
+			return Delimiters{}, nil, ErrInvalidDelimiter
+		}
 	}
 
 	isaElems := splitByte(string(buf[:isa16Idx+1]), elemSep)
@@ -114,11 +141,15 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	if isaVersionHasRepSep(isaElems[12]) {
 		if len(isaElems[11]) == 1 && isaElems[11][0] != 'U' && isaElems[11][0] != ' ' {
 			cand := isaElems[11][0]
-			if !isPrintableASCIIDelim(cand) || cand == elemSep || cand == compSep || cand == segTerm {
+			if cand == elemSep || cand == compSep || cand == segTerm {
 				return Delimiters{}, nil, ErrInvalidDelimiter
 			}
-			repSep = cand
-			repStr = string(repSep)
+			if isPrintableASCIIDelim(cand) {
+				repSep = cand
+				repStr = string(repSep)
+			}
+			// Leave Repetition=0 on alphanumeric ISA11 (e.g. "A") so validateISA
+			// reports TA105 code "016" instead of hard-failing delimiter extraction.
 		}
 	}
 
@@ -156,9 +187,79 @@ func formatTermDisplay(b byte) string {
 		return `\r`
 	case 0x1C:
 		return `\x1c`
+	case 0x1D:
+		return `\x1d`
+	case 0x1E:
+		return `\x1e`
+	case 0x1F:
+		return `\x1f`
 	default:
 		return string(b)
 	}
+}
+
+func isISAPrefix(buf []byte) bool {
+	return len(buf) >= 4 && buf[0] == 'I' && buf[1] == 'S' && buf[2] == 'A' && isPrintableASCIIDelim(buf[3])
+}
+
+// matchBinarySegment detects length-prefixed ASC X12 BIN or BDS segments at buf[pos:].
+// BIN format: BIN<elem><len><elem><raw L bytes><term>
+// BDS format: BDS<elem><filter><elem><len><elem><raw L bytes><term>
+// Returns (true, elemCount, dataStart, dataEnd, segEnd, err) when a valid BIN/BDS prefix is matched.
+// When err != nil (e.g. declared length exceeds MaxBinaryElementBytes or buffer), the caller returns err.
+func matchBinarySegment(buf []byte, pos int, delims Delimiters, maxBinBytes int) (matched bool, elemCount int, dataStart int, dataEnd int, segEnd int, err error) {
+	if pos+4 > len(buf) || buf[pos+3] != delims.Element {
+		return false, 0, 0, 0, 0, nil
+	}
+	b0, b1, b2 := buf[pos], buf[pos+1], buf[pos+2]
+	var lenFieldIdx int
+	if b0 == 'B' && b1 == 'I' && b2 == 'N' {
+		lenFieldIdx = 1
+		elemCount = 3
+	} else if b0 == 'B' && b1 == 'D' && b2 == 'S' {
+		lenFieldIdx = 2
+		elemCount = 4
+	} else {
+		return false, 0, 0, 0, 0, nil
+	}
+
+	cur := pos + 4
+	for f := 1; f < lenFieldIdx; f++ {
+		rel := bytes.IndexByte(buf[cur:], delims.Element)
+		if rel < 0 {
+			return false, 0, 0, 0, 0, nil
+		}
+		// Ensure we didn't cross a segment terminator before the length element.
+		if bytes.IndexByte(buf[cur:cur+rel], delims.Segment) >= 0 {
+			return false, 0, 0, 0, 0, nil
+		}
+		cur += rel + 1
+	}
+	lenEndRel := bytes.IndexByte(buf[cur:], delims.Element)
+	if lenEndRel <= 0 || lenEndRel > 18 {
+		return false, 0, 0, 0, 0, nil
+	}
+	lenBytes := buf[cur : cur+lenEndRel]
+	var binLen int64
+	for _, c := range lenBytes {
+		if c < '0' || c > '9' {
+			return false, 0, 0, 0, 0, nil
+		}
+		binLen = binLen*10 + int64(c-'0')
+		if binLen > int64(maxBinBytes) {
+			return true, 0, 0, 0, 0, fmt.Errorf("%w: binary segment length %d exceeds max %d bytes", ErrLimitsExceeded, binLen, maxBinBytes)
+		}
+	}
+	dataStart = cur + lenEndRel + 1
+	if int64(len(buf)-dataStart) < binLen+1 {
+		// Not enough bytes for binary payload + segment terminator; fall back to normal scan.
+		return false, 0, 0, 0, 0, nil
+	}
+	dataEnd = dataStart + int(binLen)
+	if buf[dataEnd] != delims.Segment {
+		return false, 0, 0, 0, 0, nil
+	}
+	return true, elemCount, dataStart, dataEnd, dataEnd + 1, nil
 }
 
 func splitByte(s string, sep byte) []string {
@@ -191,10 +292,12 @@ func trimSegmentNoiseBounds(buf []byte, start, end int, segTerm byte) (int, int)
 }
 
 type segSpan struct {
-	trimStart int
-	trimEnd   int
-	segEnd    int
-	elemCount int
+	trimStart  int
+	trimEnd    int
+	segEnd     int
+	elemCount  int
+	binDataPos int // >0 when BIN02 or BDS03 length-prefixed payload starts here
+	binDataEnd int // exclusive end of length-prefixed binary payload
 }
 
 // Parse lexes the first X12 interchange in raw using DefaultLimits.
@@ -212,7 +315,7 @@ func ParseWithLimits(raw []byte, limits ParseLimits) (*Interchange, error) {
 	}
 	rest := trimInterchangeGap(buf[consumed:])
 	if len(rest) > 0 {
-		if len(rest) >= 3 && rest[0] == 'I' && rest[1] == 'S' && rest[2] == 'A' {
+		if isISAPrefix(rest) {
 			ic.HasTrailingISA = true
 		} else {
 			ic.HasTrailingData = true
@@ -249,7 +352,7 @@ func ParseAllWithLimits(raw []byte, limits ParseLimits) ([]*Interchange, error) 
 		if len(rest) == 0 {
 			break
 		}
-		if len(rest) >= 3 && rest[0] == 'I' && rest[1] == 'S' && rest[2] == 'A' {
+		if isISAPrefix(rest) {
 			if rem.MaxSegments <= 0 || rem.MaxTotalElements <= 0 {
 				return nil, fmt.Errorf("%w: cumulative segment or element budget exceeded", ErrLimitsExceeded)
 			}
@@ -275,6 +378,45 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 
 	pos := 0
 	for pos < len(buf) {
+		segStart := pos
+		// Skip leading CR/LF noise before checking BIN/BDS or duplicate ISA.
+		for segStart < len(buf) && ((buf[segStart] == '\r' && delims.Segment != '\r') || (buf[segStart] == '\n' && delims.Segment != '\n')) {
+			segStart++
+		}
+		if segStart >= len(buf) {
+			break
+		}
+
+		// Duplicate unclosed ISA: stop the current interchange cleanly before the second ISA
+		// so the first interchange fails with ERR_MISSING_IEA (TA105=023) and ParseAll parses both.
+		if len(spans) > 0 && isISAPrefix(buf[segStart:]) {
+			icEnd = segStart
+			break
+		}
+
+		// Check length-prefixed binary segments (BIN / BDS).
+		if matched, binElems, dStart, dEnd, sEnd, binErr := matchBinarySegment(buf, segStart, delims, limits.MaxBinaryElementBytes); binErr != nil {
+			return nil, 0, 0, binErr
+		} else if matched {
+			if len(spans)+1 > limits.MaxSegments {
+				return nil, 0, 0, fmt.Errorf("%w: segment count exceeds max %d", ErrLimitsExceeded, limits.MaxSegments)
+			}
+			totalElems += binElems
+			if totalElems > limits.MaxTotalElements {
+				return nil, 0, 0, fmt.Errorf("%w: total element count exceeds max %d", ErrLimitsExceeded, limits.MaxTotalElements)
+			}
+			spans = append(spans, segSpan{
+				trimStart:  segStart,
+				trimEnd:    dEnd,
+				segEnd:     sEnd,
+				elemCount:  binElems,
+				binDataPos: dStart,
+				binDataEnd: dEnd,
+			})
+			pos = sEnd
+			continue
+		}
+
 		idx := bytes.IndexByte(buf[pos:], delims.Segment)
 		var sliceEnd, nextPos int
 		if idx < 0 {
@@ -348,16 +490,33 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 		elems := elemPool[elemCursor : elemCursor+sp.elemCount : elemCursor+sp.elemCount]
 		elemCursor += sp.elemCount
 
-		eIdx := 0
-		start := 0
-		for j := 0; j < len(rawStr); j++ {
-			if rawStr[j] == delims.Element {
-				elems[eIdx] = rawStr[start:j]
-				eIdx++
-				start = j + 1
+		if sp.binDataPos > 0 {
+			// Split only header elements before binDataPos; preserve raw binary payload verbatim.
+			hdrStr := inputStr[sp.trimStart : sp.binDataPos-1]
+			eIdx := 0
+			start := 0
+			for j := 0; j < len(hdrStr); j++ {
+				if hdrStr[j] == delims.Element {
+					elems[eIdx] = hdrStr[start:j]
+					eIdx++
+					start = j + 1
+				}
 			}
+			elems[eIdx] = hdrStr[start:]
+			eIdx++
+			elems[eIdx] = inputStr[sp.binDataPos:sp.binDataEnd]
+		} else {
+			eIdx := 0
+			start := 0
+			for j := 0; j < len(rawStr); j++ {
+				if rawStr[j] == delims.Element {
+					elems[eIdx] = rawStr[start:j]
+					eIdx++
+					start = j + 1
+				}
+			}
+			elems[eIdx] = rawStr[start:]
 		}
-		elems[eIdx] = rawStr[start:]
 
 		rawSegs[i] = Segment{
 			ID:       elems[0],
@@ -402,6 +561,7 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 	curGrpIdx := -1
 	curSetGrpIdx := -1
 	curSetIdx := -1
+	seenGS := false
 
 	ensureGroupForOrphanST := func() int {
 		groups = append(groups, grpMeta{})
@@ -436,6 +596,7 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 			if curSetGrpIdx >= 0 {
 				closeOpenSet(i, sp.trimStart)
 			}
+			seenGS = true
 			groups = append(groups, grpMeta{
 				gsIdx: i,
 				hasGS: true,
@@ -512,8 +673,12 @@ func parseSingleInterchange(buf []byte, limits ParseLimits) (*Interchange, int, 
 			if curSetGrpIdx >= 0 {
 				sm := &groups[curSetGrpIdx].sets[curSetIdx]
 				seg.PosInSet = (i - sm.startIdx) + 1
+				ic.MisplacedTA1Segments = append(ic.MisplacedTA1Segments, *seg)
 			} else if curGrpIdx >= 0 {
-				groups[curGrpIdx].strayIndices = append(groups[curGrpIdx].strayIndices, i)
+				ic.MisplacedTA1Segments = append(ic.MisplacedTA1Segments, *seg)
+			} else if seenGS {
+				// Per ASC X12.5 §4.1.3, TA1 is only valid before the first GS.
+				ic.MisplacedTA1Segments = append(ic.MisplacedTA1Segments, *seg)
 			} else {
 				ic.TA1Segments = append(ic.TA1Segments, *seg)
 			}

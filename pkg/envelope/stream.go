@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -63,69 +64,27 @@ func VerifyNPI(b []byte) bool {
 	return int(last-'0') == check
 }
 
-// parseMoneyCents parses an ASCII decimal amount (e.g. "125.50", "100", "-12.5")
-// into exact int64 minor units (cents) with zero heap allocations.
-func parseMoneyCents(b []byte) (int64, bool) {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 {
+// computeNPICheckDigit returns the valid 10th Luhn check digit for a 9-digit NPI prefix.
+func computeNPICheckDigit(prefix9 []byte) (byte, bool) {
+	if len(prefix9) != 9 {
 		return 0, false
 	}
-	neg := false
-	i := 0
-	if b[0] == '-' {
-		neg = true
-		i = 1
-	} else if b[0] == '+' {
-		i = 1
-	}
-	if i >= len(b) {
-		return 0, false
-	}
-	var whole int64
-	var frac int64
-	fracDigits := 0
-	seenDot := false
-	seenDigit := false
-	for ; i < len(b); i++ {
-		c := b[i]
-		if c == '.' {
-			if seenDot {
-				return 0, false
-			}
-			seenDot = true
-			continue
-		}
+	sum := 24
+	for i := 0; i < 9; i++ {
+		c := prefix9[i]
 		if c < '0' || c > '9' {
 			return 0, false
 		}
-		seenDigit = true
-		d := int64(c - '0')
-		if !seenDot {
-			if whole > 9_000_000_000_000 {
-				return 0, false
-			}
-			whole = whole*10 + d
-		} else {
-			if fracDigits < 2 {
-				frac = frac*10 + d
-				fracDigits++
-			} else if d != 0 {
-				// Sub-cent non-zero digit: reject exact-cent parse.
-				return 0, false
+		d := int(c - '0')
+		if i%2 == 0 {
+			d *= 2
+			if d > 9 {
+				d -= 9
 			}
 		}
+		sum += d
 	}
-	if !seenDigit {
-		return 0, false
-	}
-	if fracDigits == 1 {
-		frac *= 10
-	}
-	cents := whole*100 + frac
-	if neg {
-		cents = -cents
-	}
-	return cents, true
+	return byte('0' + (10-(sum%10))%10), true
 }
 
 // nthElem returns the 0-based element slice from seg separated by sep without allocating.
@@ -152,7 +111,10 @@ func isValidSegIDBytes(b []byte) bool {
 	if len(b) < 2 || len(b) > 3 {
 		return false
 	}
-	for i := 0; i < len(b); i++ {
+	if b[0] < 'A' || b[0] > 'Z' {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
 		c := b[i]
 		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
 			return false
@@ -164,6 +126,7 @@ func isValidSegIDBytes(b []byte) bool {
 const (
 	maxStreamSegBytes = 4 << 20
 	maxDiagSnippetLen = 64
+	maxStreamHLNodes  = 100_000
 )
 
 func truncateForDiag(b []byte, maxLen int) string {
@@ -205,6 +168,68 @@ func checkStreamSegmentBounds(seg []byte, elemSep byte) (tooManyElems bool, elem
 		return false, true, elemIdx
 	}
 	return false, false, 0
+}
+
+// readStreamBinarySegment handles BIN*<len>*<raw>~ and BDS*<filter>*<len>*<raw>~ from br.
+func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes int, scratch *[]byte) (raw []byte, readBytes int64, isBin bool, err error) {
+	peek, pErr := br.Peek(64)
+	if pErr != nil && !errors.Is(pErr, io.EOF) && len(peek) == 0 {
+		return nil, 0, false, nil
+	}
+	if len(peek) < 4 || peek[3] != delims.Element {
+		return nil, 0, false, nil
+	}
+	var lenFieldIdx int
+	if peek[0] == 'B' && peek[1] == 'I' && peek[2] == 'N' {
+		lenFieldIdx = 1
+	} else if peek[0] == 'B' && peek[1] == 'D' && peek[2] == 'S' {
+		lenFieldIdx = 2
+	} else {
+		return nil, 0, false, nil
+	}
+
+	cur := 4
+	for f := 1; f < lenFieldIdx; f++ {
+		rel := bytes.IndexByte(peek[cur:], delims.Element)
+		if rel < 0 {
+			return nil, 0, false, nil
+		}
+		if bytes.IndexByte(peek[cur:cur+rel], delims.Segment) >= 0 {
+			return nil, 0, false, nil
+		}
+		cur += rel + 1
+	}
+	lenEndRel := bytes.IndexByte(peek[cur:], delims.Element)
+	if lenEndRel <= 0 || lenEndRel > 18 {
+		return nil, 0, false, nil
+	}
+	var binLen int64
+	for _, c := range peek[cur : cur+lenEndRel] {
+		if c < '0' || c > '9' {
+			return nil, 0, false, nil
+		}
+		binLen = binLen*10 + int64(c-'0')
+		if binLen > int64(maxBinBytes) {
+			return nil, 0, true, fmt.Errorf("%w: binary segment length %d exceeds max %d bytes", ErrLimitsExceeded, binLen, maxBinBytes)
+		}
+	}
+	headerLen := cur + lenEndRel + 1
+	totalNeed := int64(headerLen) + binLen + 1
+	buf := (*scratch)[:0]
+	if cap(buf) < int(totalNeed) {
+		buf = make([]byte, int(totalNeed))
+	} else {
+		buf = buf[:int(totalNeed)]
+	}
+	n, readErr := io.ReadFull(br, buf)
+	if readErr != nil {
+		return nil, int64(n), false, readErr
+	}
+	if buf[n-1] != delims.Segment {
+		return nil, int64(n), true, fmt.Errorf("%w: binary segment missing terminator at declared offset %d", ErrLimitsExceeded, binLen)
+	}
+	*scratch = buf
+	return buf[:n-1], int64(n), true, nil
 }
 
 func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64, error) {
@@ -258,13 +283,17 @@ func trimSegBytes(b []byte, segTerm byte) []byte {
 	return b[start:end]
 }
 
-// StreamValidate performs a constant-memory (O(1) RAM) streaming validation pass
-// over one or more concatenated X12 interchanges from r.
-//
-// It verifies ISA/GS/ST/SE/GE/IEA envelope framing, control-number matching,
-// segment/set/group counts, GS01<->ST01 functional IDs, HL sequential & parent
-// ordering, HIPAA 837 CLM-to-SV1/SV2/SV3 int64 cent balancing, NM1*XX NPI Luhn
-// check digits, and SSCC-18 Modulo-10 check digits.
+type streamHLMeta struct {
+	levelCode string
+	childCode string
+	depth     int
+	children  int
+	segPos    int
+}
+
+// StreamValidate performs a bounded-memory streaming validation pass
+// over one or more concatenated X12 interchanges from r, matching Validate
+// rules and Issue/AK3/AK4/AK5/AK9/TA1 codes.
 func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	maxIssues := opts.MaxIssues
 	if maxIssues <= 0 {
@@ -286,7 +315,6 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		}
 	}
 
-	// Skip optional UTF-8 BOM sequences and leading ASCII whitespace before/between ISAs.
 	skipLeading := func() error {
 		for {
 			peek, err := br.Peek(3)
@@ -326,6 +354,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	var inInterchange bool
 	var isa13 string
 	var groupsInIC int
+	var ta1InIC int
+	var misplacedTA1InIC int
+	var seenGS06 map[string]struct{}
+	var seenGS bool
 
 	var inGroup bool
 	var gs01, gs06 string
@@ -337,45 +369,162 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	var segsInSet int
 	var expectedHLSeq int
 	var hlCountInSet int
-	var lineItemCount int
+	var hlNodes map[string]*streamHLMeta
+	var hlOrder []string
+	var maxDepthReported bool
+	var po1Count, it1Count, linCount, pocCount int
+	var hashTotal *big.Rat
+	var hashRawQtys []string
+	var hasHashQty bool
+	var openLS string
+	var openLSPos int
 
-	// Active 837 claim balancing state (O(1) RAM).
+	// Active 837 claim balancing state.
 	var inClaim bool
 	var claimID string
 	var claimSegPos int
-	var claimTotalCents int64
+	var claimTotal *big.Rat
 	var claimTotalValid bool
-	var claimLinesSum int64
+	var claimLinesSum *big.Rat
 	var claimLineCount int
+	var claimHasInvalidSV bool
+
+	addHashQty := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if !isStrictX12Decimal(s) {
+			return
+		}
+		if q, ok := parseExactMoneyRat(s); ok {
+			if hashTotal == nil {
+				hashTotal = new(big.Rat)
+			}
+			hashTotal.Add(hashTotal, q)
+			hashRawQtys = append(hashRawQtys, s)
+			hasHashQty = true
+		}
+	}
 
 	flushClaim := func() {
 		if !inClaim {
 			return
 		}
-		if claimTotalValid && claimLineCount > 0 && claimLinesSum != claimTotalCents {
-			addIssue(Issue{
-				SegmentPos: claimSegPos,
-				SegmentID:  "CLM",
-				ElementPos: 2,
-				Code:       "ERR_CLM_BALANCE_MISMATCH",
-				Severity:   "error",
-				Category:   "business",
-				Scope:      "set",
-				Message: fmt.Sprintf(
-					"Claim %s (seg #%d): CLM02 total %d.%02d != sum of %d service lines %d.%02d",
-					claimID, claimSegPos,
-					claimTotalCents/100, absInt64(claimTotalCents%100),
-					claimLineCount,
-					claimLinesSum/100, absInt64(claimLinesSum%100),
-				),
-			})
+		if claimTotalValid && !claimHasInvalidSV {
+			sum := claimLinesSum
+			if sum == nil {
+				sum = new(big.Rat)
+			}
+			if (claimLineCount > 0 && sum.Cmp(claimTotal) != 0) || (claimLineCount == 0 && claimTotal.Sign() != 0) {
+				addIssue(Issue{
+					SegmentPos: claimSegPos,
+					SegmentID:  "CLM",
+					ElementPos: 2,
+					Code:       "ERR_CLM_BALANCE_MISMATCH",
+					Severity:   "error",
+					Category:   "business",
+					Scope:      "set",
+					Message: fmt.Sprintf(
+						"Claim %s (seg #%d): CLM02 total %s != sum of %d service lines %s",
+						claimID, claimSegPos, formatMoneyRat(claimTotal), claimLineCount, formatMoneyRat(sum),
+					),
+				})
+			}
 		}
 		inClaim = false
 		claimID = ""
-		claimTotalCents = 0
+		claimTotal = nil
 		claimTotalValid = false
-		claimLinesSum = 0
+		claimLinesSum = nil
 		claimLineCount = 0
+		claimHasInvalidSV = false
+	}
+
+	flushHLChildren := func() {
+		for _, id := range hlOrder {
+			m := hlNodes[id]
+			if m == nil {
+				continue
+			}
+			if m.childCode == "0" && m.children > 0 {
+				addIssue(Issue{
+					SegmentPos: m.segPos,
+					SegmentID:  "HL",
+					ElementPos: 4,
+					ElemRef:    "736",
+					AK3Code:    "8",
+					AK4Code:    "7",
+					BadVal:     m.childCode,
+					Code:       "ERR_HL04_CHILD_MISMATCH",
+					Severity:   "error",
+					Category:   "business",
+					Scope:      "set",
+					Message:    fmt.Sprintf("Seg #%d (HL#%s): HL04='0' indicates no children, but node has %d child(ren)", m.segPos, id, m.children),
+				})
+			} else if m.childCode == "1" && m.children == 0 {
+				addIssue(Issue{
+					SegmentPos: m.segPos,
+					SegmentID:  "HL",
+					ElementPos: 4,
+					ElemRef:    "736",
+					AK3Code:    "8",
+					AK4Code:    "7",
+					BadVal:     m.childCode,
+					Code:       "ERR_HL04_CHILD_MISMATCH",
+					Severity:   "error",
+					Category:   "business",
+					Scope:      "set",
+					Message:    fmt.Sprintf("Seg #%d (HL#%s): HL04='1' indicates subordinate children exist, but node has 0 children", m.segPos, id),
+				})
+			}
+		}
+		hlNodes = nil
+		hlOrder = nil
+		maxDepthReported = false
+	}
+
+	resetSetState := func() {
+		inSet = false
+		segsInSet = 0
+		openLS = ""
+		openLSPos = 0
+		hashTotal = nil
+		hashRawQtys = nil
+		hasHashQty = false
+		po1Count = 0
+		it1Count = 0
+		linCount = 0
+		pocCount = 0
+		hlCountInSet = 0
+		expectedHLSeq = 1
+	}
+
+	startInterchange := func(peek []byte) error {
+		d, isaElems, err := ExtractDelimiters(peek)
+		if err != nil {
+			return err
+		}
+		if rep.Interchanges == 0 {
+			rep.Delimiters = d
+		}
+		delims = d
+		_, n, err := readSegment(br, delims.Segment, &scratch)
+		rep.Bytes += n
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		rep.Interchanges++
+		rep.Segments++
+		inInterchange = true
+		isa13 = isaElems[13]
+		groupsInIC = 0
+		ta1InIC = 0
+		misplacedTA1InIC = 0
+		seenGS = false
+		seenGS06 = make(map[string]struct{}, 8)
+		icStub := &Interchange{Delimiters: d, ISA: isaElems}
+		for _, iss := range validateISA(icStub) {
+			addIssue(iss)
+		}
+		return nil
 	}
 
 	readNextISA := func() (bool, error) {
@@ -392,30 +541,21 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		if len(peek) == 0 {
 			return false, nil
 		}
-		d, isaElems, err := ExtractDelimiters(peek)
-		if err != nil {
+		if !isISAPrefix(peek) {
+			// Trailing garbage after IEA: record ERR_TRAILING_DATA_AFTER_IEA instead of returning fatal error.
+			addIssue(Issue{
+				SegmentID: "IEA",
+				Code:      "ERR_TRAILING_DATA_AFTER_IEA",
+				Severity:  "error",
+				Category:  "syntax",
+				Scope:     "interchange",
+				TA1Code:   "022",
+				Message:   "Unexpected trailing bytes present after IEA trailer",
+			})
+			return false, nil
+		}
+		if err := startInterchange(peek); err != nil {
 			return false, err
-		}
-		if rep.Interchanges == 0 {
-			rep.Delimiters = d
-		}
-		delims = d
-		// Consume the ISA segment itself up to its terminator.
-		_, n, err := readSegment(br, delims.Segment, &scratch)
-		rep.Bytes += n
-		if err != nil && !errors.Is(err, io.EOF) {
-			return false, err
-		}
-		rep.Interchanges++
-		rep.Segments++
-		inInterchange = true
-		isa13 = strings.TrimSpace(isaElems[13])
-		groupsInIC = 0
-
-		// Run existing ISA field validation on this 17-element header.
-		icStub := &Interchange{Delimiters: d, ISA: isaElems}
-		for _, iss := range validateISA(icStub) {
-			addIssue(iss)
 		}
 		return true, nil
 	}
@@ -429,6 +569,104 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	}
 
 	for {
+		// Check for leading whitespace/CR/LF before peeking BIN/BDS or duplicate ISA.
+		if delims.Segment != '\r' && delims.Segment != '\n' {
+			for {
+				b, bErr := br.ReadByte()
+				if bErr != nil {
+					break
+				}
+				if b == '\r' || b == '\n' {
+					rep.Bytes++
+					continue
+				}
+				_ = br.UnreadByte()
+				break
+			}
+		}
+
+		// Handle duplicate unclosed ISA before consuming it.
+		if inInterchange {
+			if peek, pErr := br.Peek(256); (pErr == nil || len(peek) >= 4) && isISAPrefix(peek) {
+				if inSet {
+					flushClaim()
+					flushHLChildren()
+					addIssue(Issue{
+						SegmentPos: segsInSet + 1,
+						SegmentID:  "SE",
+						ElementPos: 1,
+						ElemRef:    "96",
+						AK5Code:    "2",
+						Code:       "ERR_MISSING_SE",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "set",
+						Message:    fmt.Sprintf("ST*%s*%s missing SE trailer before next ISA", st01, st02),
+					})
+					resetSetState()
+				}
+				if inGroup {
+					addIssue(Issue{
+						SegmentID: "GE",
+						AK9Code:   "3",
+						Code:      "ERR_MISSING_GE",
+						Severity:  "error",
+						Category:  "syntax",
+						Scope:     "group",
+						Message:   fmt.Sprintf("GS*%s*%s missing GE trailer before next ISA", gs01, gs06),
+					})
+					inGroup = false
+					seenST02 = nil
+				}
+				addIssue(Issue{
+					SegmentID: "IEA",
+					TA1Code:   "023",
+					Code:      "ERR_MISSING_IEA",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "interchange",
+					Message:   fmt.Sprintf("ISA*%s missing IEA trailer before next ISA", isa13),
+				})
+				inInterchange = false
+				if err := startInterchange(peek); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
+
+		// Handle length-prefixed binary BIN / BDS segments.
+		if rawBin, nBin, isBin, binErr := readStreamBinarySegment(br, delims, DefaultLimits.MaxBinaryElementBytes, &scratch); binErr != nil {
+			return nil, binErr
+		} else if isBin {
+			rep.Bytes += nBin
+			rep.Segments++
+			if inSet {
+				segsInSet++
+			} else if inGroup {
+				addIssue(Issue{
+					SegmentID: string(rawBin[:3]),
+					Code:      "ERR_STRAY_SEGMENT",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "group",
+					AK9Code:   "2",
+					Message:   fmt.Sprintf("Unexpected segment %q inside GS..GE outside ST..SE", string(rawBin[:3])),
+				})
+			} else {
+				addIssue(Issue{
+					SegmentID: string(rawBin[:3]),
+					Code:      "ERR_STRAY_SEGMENT",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "interchange",
+					TA1Code:   "022",
+					Message:   fmt.Sprintf("Unexpected segment %q outside functional group / transaction set", string(rawBin[:3])),
+				})
+			}
+			continue
+		}
+
 		rawSeg, n, err := readSegment(br, delims.Segment, &scratch)
 		rep.Bytes += n
 		eof := errors.Is(err, io.EOF)
@@ -446,10 +684,14 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 
 		rep.Segments++
 		elemSep := delims.Element
+		segPosForDiag := 0
+		if inSet {
+			segPosForDiag = segsInSet + 1
+		}
 		if tooMany, tooLong, badPos := checkStreamSegmentBounds(seg, elemSep); tooMany {
 			segIDDiag := truncateForDiag(nthElem(seg, elemSep, 0), 16)
 			addIssue(Issue{
-				SegmentPos: segsInSet + 1,
+				SegmentPos: segPosForDiag,
 				SegmentID:  segIDDiag,
 				ElementPos: badPos,
 				Code:       "ERR_TOO_MANY_ELEMENTS",
@@ -467,7 +709,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		} else if tooLong {
 			segIDDiag := truncateForDiag(nthElem(seg, elemSep, 0), 16)
 			addIssue(Issue{
-				SegmentPos: segsInSet + 1,
+				SegmentPos: segPosForDiag,
 				SegmentID:  segIDDiag,
 				ElementPos: badPos,
 				Code:       "ERR_ELEMENT_TOO_LONG",
@@ -483,17 +725,52 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 			}
 			continue
 		}
+
 		segID := nthElem(seg, elemSep, 0)
 		if !isValidSegIDBytes(segID) {
 			segIDDiag := truncateForDiag(segID, maxDiagSnippetLen)
 			addIssue(Issue{
-				SegmentPos: segsInSet + 1,
+				SegmentPos: segPosForDiag,
 				SegmentID:  segIDDiag,
 				AK3Code:    "1",
+				BadVal:     segIDDiag,
 				Code:       "ERR_INVALID_SEGMENT_ID",
 				Severity:   "error",
 				Category:   "syntax",
 				Message:    fmt.Sprintf("Invalid segment ID %q at global segment #%d", segIDDiag, rep.Segments),
+			})
+			if inSet {
+				segsInSet++
+			}
+			if eof {
+				break
+			}
+			continue
+		}
+
+		isGS := len(segID) == 2 && segID[0] == 'G' && segID[1] == 'S'
+		isGE := len(segID) == 2 && segID[0] == 'G' && segID[1] == 'E'
+		isST := len(segID) == 2 && segID[0] == 'S' && segID[1] == 'T'
+		isSE := len(segID) == 2 && segID[0] == 'S' && segID[1] == 'E'
+		isIEA := len(segID) == 3 && segID[0] == 'I' && segID[1] == 'E' && segID[2] == 'A'
+		isTA1 := len(segID) == 3 && segID[0] == 'T' && segID[1] == 'A' && segID[2] == '1'
+
+		// Element-less segment check (no element separator at all).
+		if bytes.IndexByte(seg, elemSep) < 0 && !isIEA {
+			if inSet {
+				segsInSet++
+			}
+			addIssue(Issue{
+				SegmentPos: segPosForDiag,
+				SegmentID:  string(segID),
+				ElementPos: 1,
+				AK3Code:    "8",
+				AK4Code:    "1",
+				Code:       "ERR_EMPTY_SEGMENT",
+				Severity:   "error",
+				Category:   "syntax",
+				Scope:      mapScope(inSet, inGroup),
+				Message:    fmt.Sprintf("Seg #%d (%s): Segment has no data elements", segPosForDiag, string(segID)),
 			})
 			if eof {
 				break
@@ -501,16 +778,47 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 			continue
 		}
 
-		// Fast dispatch on segment ID length & first bytes (zero allocations).
+		// Handle stray non-envelope segments outside ST..SE.
+		if !inSet && !isGS && !isGE && !isST && !isIEA && !isTA1 {
+			if inGroup {
+				addIssue(Issue{
+					SegmentID: string(segID),
+					Code:      "ERR_STRAY_SEGMENT",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "group",
+					AK9Code:   "2",
+					Message:   fmt.Sprintf("Unexpected segment %q inside GS..GE outside ST..SE", string(segID)),
+				})
+			} else {
+				addIssue(Issue{
+					SegmentID: string(segID),
+					Code:      "ERR_STRAY_SEGMENT",
+					Severity:  "error",
+					Category:  "syntax",
+					Scope:     "interchange",
+					TA1Code:   "022",
+					Message:   fmt.Sprintf("Unexpected segment %q outside functional group / transaction set", string(segID)),
+				})
+			}
+			if eof {
+				break
+			}
+			continue
+		}
+
 		switch len(segID) {
 		case 2:
 			switch {
-			case segID[0] == 'G' && segID[1] == 'S':
+			case isGS:
 				if inSet {
 					flushClaim()
+					flushHLChildren()
 					addIssue(Issue{
-						SegmentPos: segsInSet,
+						SegmentPos: segsInSet + 1,
 						SegmentID:  "SE",
+						ElementPos: 1,
+						ElemRef:    "96",
 						AK5Code:    "2",
 						Code:       "ERR_MISSING_SE",
 						Severity:   "error",
@@ -518,12 +826,12 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Scope:      "set",
 						Message:    fmt.Sprintf("ST*%s*%s missing SE trailer before next GS", st01, st02),
 					})
-					inSet = false
+					resetSetState()
 				}
 				if inGroup {
 					addIssue(Issue{
 						SegmentID: "GE",
-						AK9Code:   "2",
+						AK9Code:   "3",
 						Code:      "ERR_MISSING_GE",
 						Severity:  "error",
 						Category:  "syntax",
@@ -532,45 +840,114 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 					})
 				}
 				inGroup = true
+				seenGS = true
 				groupsInIC++
 				rep.Groups++
 				setsInGroup = 0
 				seenST02 = make(map[string]struct{}, 16)
-				gs01 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), 8)
-				gs06 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 6)), 16)
-				gs04Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 4))
-				gs05Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 5))
-				gs04 := string(gs04Bytes)
-				gs05 := string(gs05Bytes)
-				if gs04 != "" && !isValidYYYYMMDD(gs04) {
+				gs01Raw := string(nthElem(seg, elemSep, 1))
+				gs02Raw := string(nthElem(seg, elemSep, 2))
+				gs03Raw := string(nthElem(seg, elemSep, 3))
+				gs04Raw := string(nthElem(seg, elemSep, 4))
+				gs05Raw := string(nthElem(seg, elemSep, 5))
+				gs06Raw := string(nthElem(seg, elemSep, 6))
+				gs07Raw := string(nthElem(seg, elemSep, 7))
+				gs08Raw := string(nthElem(seg, elemSep, 8))
+				gs01 = truncateStrForDiag(strings.TrimSpace(gs01Raw), 8)
+				gs02 := strings.TrimSpace(gs02Raw)
+				gs03 := strings.TrimSpace(gs03Raw)
+				gs04 := strings.TrimSpace(gs04Raw)
+				gs05 := strings.TrimSpace(gs05Raw)
+				gs06 = truncateStrForDiag(strings.TrimSpace(gs06Raw), 16)
+				gs07 := strings.TrimSpace(gs07Raw)
+				gs08 := strings.TrimSpace(gs08Raw)
+
+				if len(gs01) != 2 {
 					addIssue(Issue{
-						SegmentID:  "GS",
-						ElementPos: 4,
-						Code:       "ERR_GS_DATE",
-						Severity:   "error",
-						Category:   "syntax",
-						Scope:      "group",
-						Message:    fmt.Sprintf("Invalid GS04 date %q (expected YYYYMMDD)", truncateForDiag(gs04Bytes, maxDiagSnippetLen)),
+						SegmentID: "GS", ElementPos: 1, BadVal: truncateStrForDiag(gs01Raw, maxDiagSnippetLen),
+						Code: "ERR_GS01_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS01 functional ID code %q must be 2 characters", truncateStrForDiag(gs01Raw, maxDiagSnippetLen)),
 					})
 				}
-				if gs05 != "" && !isValidGSTime(gs05) {
+				if len(gs02) < 2 || len(gs02) > 15 {
 					addIssue(Issue{
-						SegmentID:  "GS",
-						ElementPos: 5,
-						Code:       "ERR_GS_TIME",
-						Severity:   "error",
-						Category:   "syntax",
-						Scope:      "group",
-						Message:    fmt.Sprintf("Invalid GS05 time %q", truncateForDiag(gs05Bytes, maxDiagSnippetLen)),
+						SegmentID: "GS", ElementPos: 2, BadVal: truncateStrForDiag(gs02Raw, maxDiagSnippetLen),
+						Code: "ERR_GS02_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS02 application sender code %q must be 2-15 characters", truncateStrForDiag(gs02Raw, maxDiagSnippetLen)),
 					})
+				}
+				if len(gs03) < 2 || len(gs03) > 15 {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 3, BadVal: truncateStrForDiag(gs03Raw, maxDiagSnippetLen),
+						Code: "ERR_GS03_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS03 application receiver code %q must be 2-15 characters", truncateStrForDiag(gs03Raw, maxDiagSnippetLen)),
+					})
+				}
+				if !isValidYYYYMMDD(gs04) && !isValidYYMMDD(gs04) {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 4, BadVal: truncateStrForDiag(gs04Raw, maxDiagSnippetLen),
+						Code: "ERR_GS04_INVALID_DATE", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS04 functional group date %q must be valid CCYYMMDD/YYMMDD", truncateStrForDiag(gs04Raw, maxDiagSnippetLen)),
+					})
+				}
+				if !isValidGSTime(gs05) {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 5, BadVal: truncateStrForDiag(gs05Raw, maxDiagSnippetLen),
+						Code: "ERR_GS05_INVALID_TIME", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS05 functional group time %q must be valid HHMM[SS[DD]]", truncateStrForDiag(gs05Raw, maxDiagSnippetLen)),
+					})
+				}
+				if len(gs06) == 0 || len(gs06) > 9 || !isAllDigits(gs06) {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 6, BadVal: truncateStrForDiag(gs06Raw, maxDiagSnippetLen),
+						Code: "ERR_GS06_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS06 group control number %q must be 1-9 digits", truncateStrForDiag(gs06Raw, maxDiagSnippetLen)),
+					})
+				}
+				if gs07 != "X" && gs07 != "T" {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 7, BadVal: truncateStrForDiag(gs07Raw, maxDiagSnippetLen),
+						Code: "ERR_GS07_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS07 responsible agency code %q must be 'X' or 'T'", truncateStrForDiag(gs07Raw, maxDiagSnippetLen)),
+					})
+				}
+				if len(gs08) < 1 || len(gs08) > 12 {
+					addIssue(Issue{
+						SegmentID: "GS", ElementPos: 8, BadVal: truncateStrForDiag(gs08Raw, maxDiagSnippetLen),
+						Code: "ERR_GS08_INVALID", Severity: "error", Category: "syntax",
+						Scope: "group", AK9Code: "2",
+						Message: fmt.Sprintf("GS08 version/release code %q must be 1-12 characters", truncateStrForDiag(gs08Raw, maxDiagSnippetLen)),
+					})
+				}
+				if gs06 != "" {
+					if _, dup := seenGS06[gs06]; dup {
+						addIssue(Issue{
+							SegmentID: "GS", ElementPos: 6, BadVal: gs06,
+							Code: "ERR_DUPLICATE_GS06", Severity: "error", Category: "syntax",
+							Scope: "group", AK9Code: "6",
+							Message: fmt.Sprintf("Duplicate functional group control number GS06=%q", gs06),
+						})
+					} else if len(seenGS06) < 100_000 {
+						seenGS06[gs06] = struct{}{}
+					}
 				}
 
-			case segID[0] == 'S' && segID[1] == 'T':
+			case isST:
 				if inSet {
 					flushClaim()
+					flushHLChildren()
 					addIssue(Issue{
-						SegmentPos: segsInSet,
+						SegmentPos: segsInSet + 1,
 						SegmentID:  "SE",
+						ElementPos: 1,
+						ElemRef:    "96",
 						AK5Code:    "2",
 						Code:       "ERR_MISSING_SE",
 						Severity:   "error",
@@ -579,27 +956,52 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Message:    fmt.Sprintf("ST*%s*%s missing SE trailer before next ST", st01, st02),
 					})
 				}
+				if !inGroup {
+					addIssue(Issue{
+						SegmentID: "GS",
+						Code:      "ERR_ST_OUTSIDE_GS",
+						Severity:  "error",
+						Category:  "syntax",
+						Scope:     "group",
+						AK9Code:   "2",
+						Message:   "Transaction set encountered outside GS..GE functional group",
+					})
+				}
+				resetSetState()
 				inSet = true
 				setsInGroup++
 				rep.Sets++
 				segsInSet = 1
-				expectedHLSeq = 1
-				hlCountInSet = 0
-				lineItemCount = 0
 				st01 = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), 16)
 				st02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
 				st02 = truncateForDiag(st02Bytes, maxDiagSnippetLen)
-				if expGS := expectedGS01ForST01(st01); expGS != "" && gs01 != "" && gs01 != expGS {
+				if !isValidST01(st01) {
+					addIssue(Issue{
+						SegmentPos: 1,
+						SegmentID:  "ST",
+						ElementPos: 1,
+						ElemRef:    "143",
+						AK5Code:    "1",
+						BadVal:     st01,
+						Code:       "ERR_ST01_INVALID",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "set",
+						Message:    fmt.Sprintf("Seg #1 (ST01): Transaction set identifier %q must be 3 uppercase alphanumerics", st01),
+					})
+				}
+				if expGS := expectedGS01ForST01(st01); expGS != "" && inGroup && gs01 != expGS {
 					addIssue(Issue{
 						SegmentPos: 1,
 						SegmentID:  "ST",
 						ElementPos: 1,
 						AK5Code:    "1",
+						BadVal:     st01,
 						Code:       "ERR_GS01_ST01_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("ST01=%s expects GS01=%s, got GS01=%s", st01, expGS, gs01),
+						Message:    fmt.Sprintf("Seg #1 (ST01): Transaction set %q does not match functional group GS01=%q (expected %q)", st01, gs01, expGS),
 					})
 				}
 				if len(st02Bytes) == 0 {
@@ -607,25 +1009,27 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						SegmentPos: 1,
 						SegmentID:  "ST",
 						ElementPos: 2,
-						AK5Code:    "3",
+						ElemRef:    "329",
+						AK5Code:    "7",
 						Code:       "ERR_ST_MISSING_CONTROL",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    "ST02 transaction set control number is empty",
+						Message:    "Seg #1 (ST02): Transaction set control number is empty",
 					})
 				} else if len(st02Bytes) > 9 {
 					addIssue(Issue{
 						SegmentPos: 1,
 						SegmentID:  "ST",
 						ElementPos: 2,
-						AK5Code:    "3",
+						ElemRef:    "329",
+						AK5Code:    "7",
 						BadVal:     st02,
 						Code:       "ERR_ST02_INVALID",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("ST02 control number %q exceeds max 9 characters", st02),
+						Message:    fmt.Sprintf("Seg #1 (ST02): Control number %q exceeds max 9 characters", st02),
 					})
 				} else if seenST02 != nil {
 					if _, dup := seenST02[st02]; dup {
@@ -633,45 +1037,75 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 							SegmentPos: 1,
 							SegmentID:  "ST",
 							ElementPos: 2,
-							AK5Code:    "6",
-							Code:       "ERR_ST_DUPLICATE_CONTROL",
+							AK5Code:    "23",
+							BadVal:     st02,
+							Code:       "ERR_DUPLICATE_ST02",
 							Severity:   "error",
 							Category:   "syntax",
 							Scope:      "set",
-							Message:    fmt.Sprintf("Duplicate ST02 control number %q within GS*%s", st02, gs06),
+							Message:    fmt.Sprintf("Seg #1 (ST02): Duplicate transaction set control number %q within group", st02),
 						})
 					} else if len(seenST02) < 100_000 {
 						seenST02[st02] = struct{}{}
 					}
 				}
 
-			case segID[0] == 'S' && segID[1] == 'E':
+			case isSE:
 				if !inSet {
+					scope := "interchange"
+					ak9, ta1 := "", "022"
+					if inGroup {
+						scope = "group"
+						ak9, ta1 = "2", ""
+					}
 					addIssue(Issue{
 						SegmentID: "SE",
-						Code:      "ERR_STRAY_SE",
+						Code:      "ERR_STRAY_SEGMENT",
 						Severity:  "error",
 						Category:  "syntax",
-						Message:   "SE segment encountered outside of an open ST..SE transaction set",
+						Scope:     scope,
+						AK9Code:   ak9,
+						TA1Code:   ta1,
+						Message:   "Unexpected segment \"SE\" outside transaction set",
 					})
 					break
 				}
-				flushClaim()
+				if st01 == "837" {
+					flushClaim()
+				}
 				segsInSet++
-				se01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				se02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
+				if openLS != "" {
+					addIssue(Issue{
+						SegmentPos: segsInSet,
+						SegmentID:  "LE",
+						AK3Code:    "3",
+						BadVal:     openLS,
+						Code:       "ERR_LS_LE_MISMATCH",
+						Severity:   "error",
+						Category:   "syntax",
+						Scope:      "set",
+						Message:    fmt.Sprintf("Seg #%d (SE): Unclosed LS*%s loop opened at seg #%d", segsInSet, openLS, openLSPos),
+					})
+					openLS = ""
+					openLSPos = 0
+				}
+				flushHLChildren()
+				se01 := string(nthElem(seg, elemSep, 1))
+				se02Bytes := nthElem(seg, elemSep, 2)
 				se02Diag := truncateForDiag(se02Bytes, maxDiagSnippetLen)
-				if decl, err := strconv.Atoi(string(se01)); err != nil || decl != segsInSet {
+				if decl, ok := parseUnsignedN0(se01); !ok || decl != segsInSet {
 					addIssue(Issue{
 						SegmentPos: segsInSet,
 						SegmentID:  "SE",
 						ElementPos: 1,
+						ElemRef:    "96",
 						AK5Code:    "4",
+						BadVal:     truncateStrForDiag(se01, maxDiagSnippetLen),
 						Code:       "ERR_SE01_COUNT_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("SE01 declares %q segments, actual count is %d (ST02=%s)", truncateForDiag(se01, maxDiagSnippetLen), segsInSet, st02),
+						Message:    fmt.Sprintf("Seg #%d (SE01): Declared %s segments, actual ST..SE count is %d", segsInSet, truncateStrForDiag(se01, maxDiagSnippetLen), segsInSet),
 					})
 				}
 				if len(se02Bytes) > 9 || string(se02Bytes) != st02 {
@@ -679,22 +1113,27 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						SegmentPos: segsInSet,
 						SegmentID:  "SE",
 						ElementPos: 2,
+						ElemRef:    "329",
 						AK5Code:    "3",
+						BadVal:     se02Diag,
 						Code:       "ERR_SE02_CONTROL_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "set",
-						Message:    fmt.Sprintf("SE02 control number %q does not match ST02 %q", se02Diag, st02),
+						Message:    fmt.Sprintf("Seg #%d (SE02): Control number %q does not match ST02 %q", segsInSet, se02Diag, st02),
 					})
 				}
-				inSet = false
+				resetSetState()
 
-			case segID[0] == 'G' && segID[1] == 'E':
+			case isGE:
 				if inSet {
 					flushClaim()
+					flushHLChildren()
 					addIssue(Issue{
-						SegmentPos: segsInSet,
+						SegmentPos: segsInSet + 1,
 						SegmentID:  "SE",
+						ElementPos: 1,
+						ElemRef:    "96",
 						AK5Code:    "2",
 						Code:       "ERR_MISSING_SE",
 						Severity:   "error",
@@ -702,94 +1141,218 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Scope:      "set",
 						Message:    fmt.Sprintf("ST*%s*%s missing SE trailer before GE", st01, st02),
 					})
-					inSet = false
+					resetSetState()
 				}
 				if !inGroup {
 					addIssue(Issue{
 						SegmentID: "GE",
-						Code:      "ERR_STRAY_GE",
+						Code:      "ERR_STRAY_SEGMENT",
 						Severity:  "error",
 						Category:  "syntax",
-						Message:   "GE segment encountered outside of an open GS..GE group",
+						Scope:     "interchange",
+						TA1Code:   "022",
+						Message:   "Unexpected segment \"GE\" outside functional group / transaction set",
 					})
 					break
 				}
-				ge01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				ge02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
-				ge02Diag := truncateForDiag(ge02Bytes, maxDiagSnippetLen)
-				if decl, err := strconv.Atoi(string(ge01)); err != nil || decl != setsInGroup {
+				ge01 := string(nthElem(seg, elemSep, 1))
+				ge02 := string(nthElem(seg, elemSep, 2))
+				if decl, ok := parseUnsignedN0(ge01); !ok || decl != setsInGroup {
 					addIssue(Issue{
 						SegmentID:  "GE",
 						ElementPos: 1,
 						AK9Code:    "5",
+						BadVal:     truncateStrForDiag(ge01, maxDiagSnippetLen),
 						Code:       "ERR_GE01_COUNT_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", truncateForDiag(ge01, maxDiagSnippetLen), setsInGroup),
+						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", truncateStrForDiag(ge01, maxDiagSnippetLen), setsInGroup),
 					})
 				}
-				if string(ge02Bytes) != gs06 {
+				if ge02 != gs06 {
 					addIssue(Issue{
 						SegmentID:  "GE",
 						ElementPos: 2,
 						AK9Code:    "4",
+						BadVal:     truncateStrForDiag(ge02, maxDiagSnippetLen),
 						Code:       "ERR_GE02_CONTROL_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", ge02Diag, gs06),
+						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", truncateStrForDiag(ge02, maxDiagSnippetLen), gs06),
 					})
 				}
 				inGroup = false
 				seenST02 = nil
 
+			case segID[0] == 'L' && segID[1] == 'S':
+				if inSet {
+					segsInSet++
+					ls01 := strings.TrimSpace(string(nthElem(seg, elemSep, 1)))
+					if ls01 == "" {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "LS", ElementPos: 1, ElemRef: "447",
+							AK3Code: "8", AK4Code: "1", Code: "ERR_LS_LE_MISMATCH",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (LS): Mandatory LS01 loop identifier missing", segsInSet),
+						})
+					} else if openLS != "" {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "LS", ElementPos: 1, ElemRef: "447",
+							AK3Code: "2", BadVal: truncateStrForDiag(ls01, maxDiagSnippetLen), Code: "ERR_LS_LE_MISMATCH",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (LS*%s): Nested LS opened before closing LS*%s (seg #%d)", segsInSet, truncateStrForDiag(ls01, maxDiagSnippetLen), openLS, openLSPos),
+						})
+					} else {
+						openLS = truncateStrForDiag(ls01, 16)
+						openLSPos = segsInSet
+					}
+				}
+
+			case segID[0] == 'L' && segID[1] == 'E':
+				if inSet {
+					segsInSet++
+					le01 := strings.TrimSpace(string(nthElem(seg, elemSep, 1)))
+					if openLS == "" {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "LE", ElementPos: 1, ElemRef: "447",
+							AK3Code: "2", BadVal: truncateStrForDiag(le01, maxDiagSnippetLen), Code: "ERR_LS_LE_MISMATCH",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (LE*%s): Unexpected LE segment with no open LS loop", segsInSet, truncateStrForDiag(le01, maxDiagSnippetLen)),
+						})
+					} else if le01 != openLS {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "LE", ElementPos: 1, ElemRef: "447",
+							AK3Code: "8", AK4Code: "7", BadVal: truncateStrForDiag(le01, maxDiagSnippetLen), Code: "ERR_LS_LE_MISMATCH",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (LE*%s): LE01 does not match open LS01 %q (seg #%d)", segsInSet, truncateStrForDiag(le01, maxDiagSnippetLen), openLS, openLSPos),
+						})
+						openLS = ""
+						openLSPos = 0
+					} else {
+						openLS = ""
+						openLSPos = 0
+					}
+				}
+
 			case segID[0] == 'H' && segID[1] == 'L':
 				if inSet {
-					flushClaim()
+					if st01 == "837" {
+						flushClaim()
+					}
 					segsInSet++
 					hlCountInSet++
-					hl01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-					hl02 := bytes.TrimSpace(nthElem(seg, elemSep, 2))
-					hl01Diag := truncateForDiag(hl01, maxDiagSnippetLen)
-					hl02Diag := truncateForDiag(hl02, maxDiagSnippetLen)
-					idNum, err := strconv.Atoi(string(hl01))
-					if err != nil || idNum != expectedHLSeq {
+					hl01 := strings.TrimSpace(string(nthElem(seg, elemSep, 1)))
+					hl02 := strings.TrimSpace(string(nthElem(seg, elemSep, 2)))
+					hl03 := strings.TrimSpace(string(nthElem(seg, elemSep, 3)))
+					hl04 := strings.TrimSpace(string(nthElem(seg, elemSep, 4)))
+					hl01Diag := truncateStrForDiag(hl01, maxDiagSnippetLen)
+					hl02Diag := truncateStrForDiag(hl02, maxDiagSnippetLen)
+
+					if hl03 == "" {
 						addIssue(Issue{
-							SegmentPos: segsInSet,
-							SegmentID:  "HL",
-							ElementPos: 1,
-							AK3Code:    "8",
-							AK4Code:    "7",
-							Code:       "ERR_HL_NON_SEQUENTIAL",
-							Severity:   "error",
-							Category:   "business",
-							Scope:      "set",
-							Message:    fmt.Sprintf("Seg #%d (HL): expected sequential HL01 '%d', got %q", segsInSet, expectedHLSeq, hl01Diag),
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 3, ElemRef: "735",
+							AK3Code: "8", AK4Code: "1", Code: "ERR_HL_MISSING_LEVEL",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL): Mandatory HL03 hierarchical level code missing", segsInSet),
 						})
 					}
-					if len(hl02) > 0 {
-						pNum, pErr := strconv.Atoi(string(hl02))
-						if pErr != nil || pNum <= 0 || pNum >= expectedHLSeq {
-							code := "ERR_HL_ORPHAN_PARENT"
-							if pErr == nil && pNum == idNum {
-								code = "ERR_HL_CYCLE"
-							}
+					if hl04 != "" && hl04 != "0" && hl04 != "1" {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 4, ElemRef: "736",
+							AK3Code: "8", AK4Code: "7", BadVal: truncateStrForDiag(hl04, maxDiagSnippetLen),
+							Code: "ERR_HL04_INVALID", Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL): HL04 child code %q must be '0' or '1'", segsInSet, truncateStrForDiag(hl04, maxDiagSnippetLen)),
+						})
+					}
+					if hl01 == "" {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 1, ElemRef: "628",
+							AK3Code: "8", AK4Code: "1", Code: "ERR_HL_MISSING_ID",
+							Severity: "error", Category: "syntax", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL): Mandatory HL01 hierarchical ID missing", segsInSet),
+						})
+						break
+					}
+					if hl01 != strconv.Itoa(expectedHLSeq) {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 1, ElemRef: "628",
+							AK3Code: "8", AK4Code: "7", BadVal: hl01Diag, Code: "ERR_HL_NON_SEQUENTIAL",
+							Severity: "error", Category: "business", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL): Expected sequential HL01 '%d', got '%s'", segsInSet, expectedHLSeq, hl01Diag),
+						})
+					}
+					expectedHLSeq++
+
+					if hlNodes == nil {
+						hlNodes = make(map[string]*streamHLMeta, 16)
+					}
+					if _, dup := hlNodes[hl01]; dup {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 1, ElemRef: "628",
+							AK3Code: "8", AK4Code: "7", BadVal: hl01Diag, Code: "ERR_HL_DUPLICATE_ID",
+							Severity: "error", Category: "business", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL): Duplicate HL01 ID '%s'", segsInSet, hl01Diag),
+						})
+					}
+					meta := &streamHLMeta{
+						levelCode: truncateStrForDiag(hl03, 8),
+						childCode: truncateStrForDiag(hl04, 4),
+						depth:     1,
+						segPos:    segsInSet,
+					}
+					if _, exists := hlNodes[hl01]; !exists && len(hlNodes) < maxStreamHLNodes {
+						hlNodes[hl01] = meta
+						hlOrder = append(hlOrder, hl01)
+					}
+					if hl02 == "" {
+						break
+					}
+					if hl02 == hl01 {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 2, ElemRef: "734",
+							AK3Code: "8", AK4Code: "7", BadVal: hl02Diag, Code: "ERR_HL_CYCLE",
+							Severity: "error", Category: "business", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Self-referential HL02 parent cycle", segsInSet, hl01Diag, hl02Diag, truncateStrForDiag(hl03, 8)),
+						})
+						break
+					}
+					parent, ok := hlNodes[hl02]
+					if !ok {
+						addIssue(Issue{
+							SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 2, ElemRef: "734",
+							AK3Code: "8", AK4Code: "7", BadVal: hl02Diag, Code: "ERR_HL_ORPHAN_PARENT",
+							Severity: "error", Category: "business", Scope: "set",
+							Message: fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Orphaned HL02 parent ID '%s' does not exist in prior HL hierarchy", segsInSet, hl01Diag, hl02Diag, truncateStrForDiag(hl03, 8), hl02Diag),
+						})
+						break
+					}
+					curDepth := parent.depth + 1
+					meta.depth = curDepth
+					if curDepth > MaxHLDepth {
+						if !maxDepthReported {
+							maxDepthReported = true
 							addIssue(Issue{
-								SegmentPos: segsInSet,
-								SegmentID:  "HL",
-								ElementPos: 2,
-								AK3Code:    "8",
-								AK4Code:    "7",
-								Code:       code,
-								Severity:   "error",
-								Category:   "business",
-								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (HL): invalid parent HL02 %q for HL01 %q", segsInSet, hl02Diag, hl01Diag),
+								SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 2, ElemRef: "734",
+								AK3Code: "8", AK4Code: "7", BadVal: hl02Diag, Code: "ERR_HL_MAX_DEPTH",
+								Severity: "error", Category: "business", Scope: "set",
+								Message: fmt.Sprintf("Seg #%d (HL*%s*%s*%s): HL hierarchy depth %d exceeds maximum allowed depth %d", segsInSet, hl01Diag, hl02Diag, truncateStrForDiag(hl03, 8), curDepth, MaxHLDepth),
+							})
+						}
+						break
+					}
+					parent.children++
+					if pRank, pOK := hlLevelRank(parent.levelCode); pOK {
+						if cRank, cOK := hlLevelRank(hl03); cOK && cRank <= pRank {
+							addIssue(Issue{
+								SegmentPos: segsInSet, SegmentID: "HL", ElementPos: 3, ElemRef: "735",
+								AK3Code: "8", AK4Code: "7", BadVal: truncateStrForDiag(hl03, 8), Code: "WARN_HL_INVERTED_LEVEL",
+								Severity: "warning", Category: "business", Scope: "set",
+								Message: fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Child level '%s' is not deeper than parent level '%s'", segsInSet, hl01Diag, hl02Diag, truncateStrForDiag(hl03, 8), truncateStrForDiag(hl03, 8), parent.levelCode),
 							})
 						}
 					}
-					expectedHLSeq++
 				}
 
 			default:
@@ -800,12 +1363,39 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 
 		case 3:
 			switch {
-			case segID[0] == 'I' && segID[1] == 'E' && segID[2] == 'A':
+			case isTA1:
+				if inSet {
+					segsInSet++
+					misplacedTA1InIC++
+					addIssue(Issue{
+						SegmentPos: segsInSet, SegmentID: "TA1", AK3Code: "2",
+						Code: "ERR_MISPLACED_TA1", Severity: "error", Category: "syntax", Scope: "set",
+						Message: "TA1 segment is only valid at interchange level before the first GS segment (ASC X12.5 §4.1.3)",
+					})
+				} else if inGroup || seenGS {
+					misplacedTA1InIC++
+					addIssue(Issue{
+						SegmentID: "TA1", TA1Code: "022",
+						Code: "ERR_MISPLACED_TA1", Severity: "error", Category: "syntax", Scope: "interchange",
+						Message: "TA1 segment is only valid at interchange level before the first GS segment (ASC X12.5 §4.1.3)",
+					})
+				} else {
+					ta1InIC++
+					ta1Seg := Segment{ID: "TA1", Elements: strings.Split(string(seg), string(elemSep))}
+					if iss := validateTA1Segment(ta1Seg); iss != nil {
+						addIssue(*iss)
+					}
+				}
+
+			case isIEA:
 				if inSet {
 					flushClaim()
+					flushHLChildren()
 					addIssue(Issue{
-						SegmentPos: segsInSet,
+						SegmentPos: segsInSet + 1,
 						SegmentID:  "SE",
+						ElementPos: 1,
+						ElemRef:    "96",
 						AK5Code:    "2",
 						Code:       "ERR_MISSING_SE",
 						Severity:   "error",
@@ -813,12 +1403,12 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Scope:      "set",
 						Message:    fmt.Sprintf("ST*%s*%s missing SE trailer before IEA", st01, st02),
 					})
-					inSet = false
+					resetSetState()
 				}
 				if inGroup {
 					addIssue(Issue{
 						SegmentID: "GE",
-						AK9Code:   "2",
+						AK9Code:   "3",
 						Code:      "ERR_MISSING_GE",
 						Severity:  "error",
 						Category:  "syntax",
@@ -826,39 +1416,51 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Message:   fmt.Sprintf("GS*%s*%s missing GE trailer before IEA", gs01, gs06),
 					})
 					inGroup = false
+					seenST02 = nil
 				}
-				iea01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-				iea02Bytes := bytes.TrimSpace(nthElem(seg, elemSep, 2))
-				iea02Diag := truncateForDiag(iea02Bytes, maxDiagSnippetLen)
-				if decl, err := strconv.Atoi(string(iea01)); err != nil || decl != groupsInIC {
+				if groupsInIC == 0 && ta1InIC == 0 && misplacedTA1InIC == 0 {
+					addIssue(Issue{
+						SegmentID: "ISA",
+						Code:      "ERR_EMPTY_INTERCHANGE",
+						Severity:  "error",
+						Category:  "syntax",
+						Scope:     "interchange",
+						TA1Code:   "022",
+						Message:   "Interchange contains neither a GS..GE functional group nor a TA1 segment",
+					})
+				}
+				iea01 := string(nthElem(seg, elemSep, 1))
+				iea02 := string(nthElem(seg, elemSep, 2))
+				if decl, ok := parseUnsignedN0(iea01); !ok || decl != groupsInIC {
 					addIssue(Issue{
 						SegmentID:  "IEA",
 						ElementPos: 1,
 						TA1Code:    "021",
+						BadVal:     truncateStrForDiag(iea01, maxDiagSnippetLen),
 						Code:       "ERR_IEA01_COUNT_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "interchange",
-						Message:    fmt.Sprintf("IEA01 declares %q groups, actual count is %d", truncateForDiag(iea01, maxDiagSnippetLen), groupsInIC),
+						Message:    fmt.Sprintf("IEA01 declares %q functional groups, actual count is %d", truncateStrForDiag(iea01, maxDiagSnippetLen), groupsInIC),
 					})
 				}
-				if string(iea02Bytes) != isa13 {
+				if iea02 != isa13 {
 					addIssue(Issue{
 						SegmentID:  "IEA",
 						ElementPos: 2,
 						TA1Code:    "001",
+						BadVal:     truncateStrForDiag(iea02, maxDiagSnippetLen),
 						Code:       "ERR_IEA02_CONTROL_MISMATCH",
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "interchange",
-						Message:    fmt.Sprintf("IEA02 control number %q does not match ISA13 %q", iea02Diag, isa13),
+						Message:    fmt.Sprintf("IEA02 control number %q does not match ISA13 %q", truncateStrForDiag(iea02, maxDiagSnippetLen), isa13),
 					})
 				}
 				inInterchange = false
 				if eof {
 					break
 				}
-				// Check if another concatenated ISA follows.
 				nextOK, err := readNextISA()
 				if err != nil {
 					return nil, err
@@ -869,58 +1471,68 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 
 			case segID[0] == 'C' && segID[1] == 'L' && segID[2] == 'M':
 				if inSet {
-					flushClaim()
 					segsInSet++
-					rep.Claims++
-					inClaim = true
-					claimSegPos = segsInSet
-					claimID = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), maxDiagSnippetLen)
-					clm02 := nthElem(seg, elemSep, 2)
-					cents, ok := parseMoneyCents(clm02)
-					claimTotalCents = cents
-					claimTotalValid = ok
-					if !ok {
-						addIssue(Issue{
-							SegmentPos: segsInSet,
-							SegmentID:  "CLM",
-							ElementPos: 2,
-							AK3Code:    "8",
-							AK4Code:    "6",
-							Code:       "ERR_CLM02_INVALID_AMOUNT",
-							Severity:   "error",
-							Category:   "syntax",
-							Scope:      "set",
-							Message:    fmt.Sprintf("Claim %s (seg #%d): invalid CLM02 amount %q", claimID, segsInSet, truncateForDiag(clm02, maxDiagSnippetLen)),
-						})
+					if st01 == "837" {
+						flushClaim()
+						rep.Claims++
+						inClaim = true
+						claimSegPos = segsInSet
+						claimID = truncateForDiag(bytes.TrimSpace(nthElem(seg, elemSep, 1)), maxDiagSnippetLen)
+						clm02 := strings.TrimSpace(string(nthElem(seg, elemSep, 2)))
+						if r, ok := parseExactMoneyRat(clm02); ok {
+							claimTotal = r
+							claimTotalValid = true
+						} else {
+							addIssue(Issue{
+								SegmentPos: segsInSet,
+								SegmentID:  "CLM",
+								ElementPos: 2,
+								AK3Code:    "8",
+								AK4Code:    "6",
+								BadVal:     truncateStrForDiag(clm02, maxDiagSnippetLen),
+								Code:       "ERR_CLM02_INVALID_AMOUNT",
+								Severity:   "error",
+								Category:   "syntax",
+								Scope:      "set",
+								Message:    fmt.Sprintf("Claim %s (seg #%d): invalid CLM02 amount %q", claimID, segsInSet, truncateStrForDiag(clm02, maxDiagSnippetLen)),
+							})
+						}
 					}
 				}
 
 			case segID[0] == 'S' && segID[1] == 'V' && (segID[2] == '1' || segID[2] == '2' || segID[2] == '3'):
 				if inSet {
 					segsInSet++
-					rep.ServiceLines++
-					if inClaim {
-						chargePos := 2
-						if segID[2] == '2' {
-							chargePos = 3
-						}
-						amt := nthElem(seg, elemSep, chargePos)
-						if cents, ok := parseMoneyCents(amt); ok {
-							claimLinesSum += cents
-							claimLineCount++
-						} else {
-							addIssue(Issue{
-								SegmentPos: segsInSet,
-								SegmentID:  string(segID),
-								ElementPos: chargePos,
-								AK3Code:    "8",
-								AK4Code:    "6",
-								Code:       "ERR_SV_INVALID_AMOUNT",
-								Severity:   "error",
-								Category:   "syntax",
-								Scope:      "set",
-								Message:    fmt.Sprintf("Claim %s (seg #%d): invalid %s%02d charge %q", claimID, segsInSet, string(segID), chargePos, truncateForDiag(amt, maxDiagSnippetLen)),
-							})
+					if st01 == "837" {
+						rep.ServiceLines++
+						if inClaim {
+							chargePos := 2
+							if segID[2] == '2' {
+								chargePos = 3
+							}
+							amt := strings.TrimSpace(string(nthElem(seg, elemSep, chargePos)))
+							if r, ok := parseExactMoneyRat(amt); ok {
+								if claimLinesSum == nil {
+									claimLinesSum = new(big.Rat)
+								}
+								claimLinesSum.Add(claimLinesSum, r)
+								claimLineCount++
+							} else {
+								claimHasInvalidSV = true
+								addIssue(Issue{
+									SegmentPos: segsInSet,
+									SegmentID:  string(segID),
+									ElementPos: chargePos,
+									AK3Code:    "8",
+									AK4Code:    "6",
+									BadVal:     truncateStrForDiag(amt, maxDiagSnippetLen),
+									Code:       "ERR_SV_INVALID_AMOUNT",
+									Severity:   "error",
+									Category:   "syntax",
+									Scope:      "set",
+									Message:    fmt.Sprintf("Claim %s (seg #%d): invalid %s%02d charge %q", claimID, segsInSet, string(segID), chargePos, truncateStrForDiag(amt, maxDiagSnippetLen)),
+								})
+							}
 						}
 					}
 				}
@@ -939,6 +1551,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								ElementPos: 9,
 								AK3Code:    "8",
 								AK4Code:    "7",
+								BadVal:     truncateForDiag(npi, maxDiagSnippetLen),
 								Code:       "ERR_INVALID_NPI",
 								Severity:   "error",
 								Category:   "business",
@@ -961,42 +1574,130 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 								SegmentPos: segsInSet,
 								SegmentID:  "MAN",
 								ElementPos: 2,
-								Code:       "ERR_SSCC18_CHECK_DIGIT",
+								ElemRef:    "87",
+								AK3Code:    "8",
+								AK4Code:    "7",
+								BadVal:     valDiag,
+								Code:       "ERR_SSCC18_MOD10",
 								Severity:   "error",
 								Category:   "business",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (MAN*GM): invalid SSCC-18 %q (expected check digit %s)", segsInSet, valDiag, res.Expected),
+								Message:    fmt.Sprintf("Seg #%d (MAN*GM): Invalid GS1 SSCC-18 Mod-10 check digit — expected '%s', got '%s'", segsInSet, res.Expected, res.Got),
 							})
 						}
 					}
 				}
 
-			case segID[0] == 'P' && segID[1] == 'O' && segID[2] == '1',
-				segID[0] == 'I' && segID[1] == 'T' && segID[2] == '1':
+			case segID[0] == 'P' && segID[1] == 'O' && segID[2] == '1':
 				if inSet {
 					segsInSet++
-					lineItemCount++
+					po1Count++
+					if st01 == "850" || st01 == "855" {
+						addHashQty(string(nthElem(seg, elemSep, 2)))
+					}
+				}
+
+			case segID[0] == 'I' && segID[1] == 'T' && segID[2] == '1':
+				if inSet {
+					segsInSet++
+					it1Count++
+					if st01 == "810" {
+						addHashQty(string(nthElem(seg, elemSep, 2)))
+					}
+				}
+
+			case segID[0] == 'L' && segID[1] == 'I' && segID[2] == 'N':
+				if inSet {
+					segsInSet++
+					linCount++
+				}
+
+			case segID[0] == 'P' && segID[1] == 'O' && segID[2] == 'C':
+				if inSet {
+					segsInSet++
+					pocCount++
+					if st01 == "860" || st01 == "865" {
+						addHashQty(string(nthElem(seg, elemSep, 3)))
+					}
+				}
+
+			case segID[0] == 'Q' && segID[1] == 'T' && segID[2] == 'Y':
+				if inSet {
+					segsInSet++
+					if st01 == "846" {
+						addHashQty(string(nthElem(seg, elemSep, 2)))
+					}
+				}
+
+			case segID[0] == 'S' && segID[1] == 'N' && segID[2] == '1':
+				if inSet {
+					segsInSet++
+					if st01 == "856" {
+						addHashQty(string(nthElem(seg, elemSep, 2)))
+					}
 				}
 
 			case segID[0] == 'C' && segID[1] == 'T' && segID[2] == 'T':
 				if inSet {
 					segsInSet++
-					ctt01 := bytes.TrimSpace(nthElem(seg, elemSep, 1))
-					if decl, err := strconv.Atoi(string(ctt01)); err == nil {
-						expected := lineItemCount
-						if st01 == "856" && hlCountInSet > 0 {
+					ctt01 := strings.TrimSpace(string(nthElem(seg, elemSep, 1)))
+					if ctt01 != "" {
+						decl, ok := parseUnsignedN0(ctt01)
+						expected := -1
+						switch st01 {
+						case "856":
 							expected = hlCountInSet
+						case "850", "855":
+							expected = po1Count
+						case "810":
+							expected = it1Count
+						case "846":
+							expected = linCount
+						case "860", "865":
+							expected = pocCount
 						}
-						if expected > 0 && decl != expected {
+						if !ok || (expected >= 0 && decl != expected) {
 							addIssue(Issue{
 								SegmentPos: segsInSet,
 								SegmentID:  "CTT",
 								ElementPos: 1,
+								ElemRef:    "354",
+								AK3Code:    "8",
+								AK4Code:    "7",
+								BadVal:     truncateStrForDiag(ctt01, maxDiagSnippetLen),
 								Code:       "ERR_CTT01_COUNT_MISMATCH",
 								Severity:   "error",
 								Category:   "business",
 								Scope:      "set",
-								Message:    fmt.Sprintf("Seg #%d (CTT): CTT01=%d does not match expected count %d", segsInSet, decl, expected),
+								Message:    fmt.Sprintf("Seg #%d (CTT01): Declared count %q, expected %d", segsInSet, truncateStrForDiag(ctt01, maxDiagSnippetLen), expected),
+							})
+						}
+					}
+					ctt02 := strings.TrimSpace(string(nthElem(seg, elemSep, 2)))
+					if ctt02 != "" && (st01 == "850" || st01 == "855" || st01 == "810" || st01 == "856" || st01 == "846" || st01 == "860" || st01 == "865") {
+						declHash, ok := parseExactMoneyRat(ctt02)
+						want := hashTotal
+						if !hasHashQty {
+							want = new(big.Rat)
+						}
+						if !ok || (declHash.Cmp(want) != 0 && !isValidDE347HashTotal(ctt02, hashRawQtys)) {
+							sumStr := "0.00"
+							if hashTotal != nil {
+								sumStr = formatMoneyRat(hashTotal)
+							}
+							addIssue(Issue{
+								SegmentPos: segsInSet,
+								SegmentID:  "CTT",
+								ElementPos: 2,
+								ElemRef:    "347",
+								AK3Code:    "8",
+								AK4Code:    "7",
+								BadVal:     truncateStrForDiag(ctt02, maxDiagSnippetLen),
+								Code:       "WARN_CTT02_HASH_MISMATCH",
+								Severity:   "warning",
+								Category:   "business",
+								Scope:      "set",
+								Message:    fmt.Sprintf("Seg #%d (CTT02): Declared hash total %q does not match summed line quantities (%s)", segsInSet, truncateStrForDiag(ctt02, maxDiagSnippetLen), sumStr),
 							})
 						}
 					}
@@ -1015,10 +1716,28 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	}
 
 	if inSet {
-		flushClaim()
+		if st01 == "837" {
+			flushClaim()
+		}
+		if openLS != "" {
+			addIssue(Issue{
+				SegmentPos: segsInSet,
+				SegmentID:  "LE",
+				AK3Code:    "3",
+				BadVal:     openLS,
+				Code:       "ERR_LS_LE_MISMATCH",
+				Severity:   "error",
+				Category:   "syntax",
+				Scope:      "set",
+				Message:    fmt.Sprintf("Unclosed LS*%s loop opened at seg #%d before EOF", openLS, openLSPos),
+			})
+		}
+		flushHLChildren()
 		addIssue(Issue{
-			SegmentPos: segsInSet,
+			SegmentPos: segsInSet + 1,
 			SegmentID:  "SE",
+			ElementPos: 1,
+			ElemRef:    "96",
 			AK5Code:    "2",
 			Code:       "ERR_MISSING_SE",
 			Severity:   "error",
@@ -1030,7 +1749,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	if inGroup {
 		addIssue(Issue{
 			SegmentID: "GE",
-			AK9Code:   "2",
+			AK9Code:   "3",
 			Code:      "ERR_MISSING_GE",
 			Severity:  "error",
 			Category:  "syntax",
@@ -1041,7 +1760,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	if inInterchange {
 		addIssue(Issue{
 			SegmentID: "IEA",
-			TA1Code:   "022",
+			TA1Code:   "023",
 			Code:      "ERR_MISSING_IEA",
 			Severity:  "error",
 			Category:  "syntax",
@@ -1052,9 +1771,12 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	return rep, nil
 }
 
-func absInt64(v int64) int64 {
-	if v < 0 {
-		return -v
+func mapScope(inSet, inGroup bool) string {
+	if inSet {
+		return "set"
 	}
-	return v
+	if inGroup {
+		return "group"
+	}
+	return "interchange"
 }

@@ -100,15 +100,51 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 		hlID := strings.TrimSpace(seg.Elem(1))
 		parentID := strings.TrimSpace(seg.Elem(2))
 		levelCode := strings.TrimSpace(seg.Elem(3))
+		childCode := strings.TrimSpace(seg.Elem(4))
 
 		node := &nodePool[poolIdx]
 		poolIdx++
 		node.ID = hlID
 		node.ParentID = parentID
 		node.LevelCode = levelCode
+		if len(childCode) == 1 {
+			node.childCode = childCode[0]
+		} else if len(childCode) > 1 {
+			node.childCode = '?'
+		}
 		node.SegmentPos = seg.PosInSet
 		tree.Order = append(tree.Order, node)
 		curNode = node
+
+		if levelCode == "" {
+			issues = append(issues, Issue{
+				SegmentPos: seg.PosInSet,
+				SegmentID:  "HL",
+				ElementPos: 3,
+				ElemRef:    "735",
+				AK3Code:    "8",
+				AK4Code:    "1",
+				Code:       "ERR_HL_MISSING_LEVEL",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #%d (HL): Mandatory HL03 hierarchical level code missing", seg.PosInSet),
+			})
+		}
+		if childCode != "" && childCode != "0" && childCode != "1" {
+			issues = append(issues, Issue{
+				SegmentPos: seg.PosInSet,
+				SegmentID:  "HL",
+				ElementPos: 4,
+				ElemRef:    "736",
+				AK3Code:    "8",
+				AK4Code:    "7",
+				BadVal:     childCode,
+				Code:       "ERR_HL04_INVALID",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #%d (HL): HL04 child code %q must be '0' or '1'", seg.PosInSet, childCode),
+			})
+		}
 
 		if hlID == "" {
 			issues = append(issues, Issue{
@@ -169,6 +205,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 
 		if parentID == hlID {
 			node.Orphaned = true
+			node.orphanKind = hlOrphanCycle
 			tree.Orphans = append(tree.Orphans, node)
 			issues = append(issues, Issue{
 				SegmentPos: seg.PosInSet,
@@ -189,6 +226,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 		parent, ok := tree.ByID[parentID]
 		if !ok {
 			node.Orphaned = true
+			node.orphanKind = hlOrphanMissingParent
 			tree.Orphans = append(tree.Orphans, node)
 			issues = append(issues, Issue{
 				SegmentPos: seg.PosInSet,
@@ -214,6 +252,7 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 		node.depth = curDepth
 		if curDepth > MaxHLDepth {
 			node.Orphaned = true
+			node.orphanKind = hlOrphanMaxDepth
 			if !maxDepthReported {
 				maxDepthReported = true
 				tree.Orphans = append(tree.Orphans, node)
@@ -251,6 +290,38 @@ func BuildHLTree(ts *TransactionSet) (*HLTree, []Issue) {
 					Message:    fmt.Sprintf("Seg #%d (HL*%s*%s*%s): Child level '%s' is not deeper than parent level '%s'", seg.PosInSet, hlID, parentID, levelCode, levelCode, parent.LevelCode),
 				})
 			}
+		}
+	}
+
+	for _, node := range tree.Order {
+		if node.childCode == '0' && len(node.Children) > 0 {
+			issues = append(issues, Issue{
+				SegmentPos: node.SegmentPos,
+				SegmentID:  "HL",
+				ElementPos: 4,
+				ElemRef:    "736",
+				AK3Code:    "8",
+				AK4Code:    "7",
+				BadVal:     "0",
+				Code:       "ERR_HL04_CHILD_MISMATCH",
+				Severity:   "error",
+				Category:   "business",
+				Message:    fmt.Sprintf("Seg #%d (HL#%s): HL04='0' indicates no children, but node has %d child(ren)", node.SegmentPos, node.ID, len(node.Children)),
+			})
+		} else if node.childCode == '1' && len(node.Children) == 0 {
+			issues = append(issues, Issue{
+				SegmentPos: node.SegmentPos,
+				SegmentID:  "HL",
+				ElementPos: 4,
+				ElemRef:    "736",
+				AK3Code:    "8",
+				AK4Code:    "7",
+				BadVal:     "1",
+				Code:       "ERR_HL04_CHILD_MISMATCH",
+				Severity:   "error",
+				Category:   "business",
+				Message:    fmt.Sprintf("Seg #%d (HL#%s): HL04='1' indicates subordinate children exist, but node has 0 children", node.SegmentPos, node.ID),
+			})
 		}
 	}
 
@@ -337,7 +408,14 @@ func RenderHLTreeASCII(ts *TransactionSet, tree *HLTree) string {
 		runStack()
 	}
 	for _, orph := range tree.Orphans {
-		fmt.Fprintf(&b, "[!] ORPHANED SUBTREE: HL#%s (level %s) points to missing parent HL02='%s'\n", orph.ID, orph.LevelCode, orph.ParentID)
+		switch orph.orphanKind {
+		case hlOrphanCycle:
+			fmt.Fprintf(&b, "[!] CYCLIC SUBTREE: HL#%s (level %s) references itself via HL02='%s'\n", orph.ID, orph.LevelCode, orph.ParentID)
+		case hlOrphanMaxDepth:
+			fmt.Fprintf(&b, "[!] MAX DEPTH EXCEEDED: HL#%s (level %s) under parent HL02='%s' exceeds depth %d\n", orph.ID, orph.LevelCode, orph.ParentID, MaxHLDepth)
+		default:
+			fmt.Fprintf(&b, "[!] ORPHANED SUBTREE: HL#%s (level %s) points to missing parent HL02='%s'\n", orph.ID, orph.LevelCode, orph.ParentID)
+		}
 		if len(orph.Children) > 0 {
 			prefixBuf = append(prefixBuf[:0], "     "...)
 			stack = stack[:0]
@@ -439,11 +517,166 @@ func isValidYYMMDD(s string) bool {
 	return t.Year() == 2000+yy && int(t.Month()) == mm && t.Day() == dd
 }
 
+func parseUnsignedN0(s string) (int, bool) {
+	if !isAllDigits(s) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func isStrictX12Decimal(s string) bool {
+	if s == "" || strings.ContainsAny(s, "/eE+") {
+		return false
+	}
+	if s[0] == '-' {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	dot := false
+	fracDigits := 0
+	intDigits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if dot {
+				return false
+			}
+			dot = true
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		if dot {
+			fracDigits++
+		} else {
+			intDigits++
+		}
+	}
+	if intDigits == 0 && fracDigits == 0 {
+		return false
+	}
+	if dot && fracDigits == 0 {
+		return false
+	}
+	return true
+}
+
+func parseExactMoneyRat(s string) (*big.Rat, bool) {
+	if !isStrictX12Decimal(s) {
+		return nil, false
+	}
+	if len(s) > 32 {
+		return nil, false
+	}
+	r, ok := new(big.Rat).SetString(s)
+	return r, ok
+}
+
+func formatMoneyRat(r *big.Rat) string {
+	if r == nil {
+		return "0.00"
+	}
+	if r.Sign() < 0 {
+		abs := new(big.Rat).Abs(r)
+		return "-" + formatPositiveMoneyRat(abs)
+	}
+	return formatPositiveMoneyRat(r)
+}
+
+func formatPositiveMoneyRat(r *big.Rat) string {
+	// Preserve at least 2 decimal places, and up to actual precision for sub-cent values.
+	f := r.FloatString(2)
+	scaled := new(big.Rat).Mul(r, big.NewRat(100, 1))
+	if scaled.IsInt() {
+		return f
+	}
+	// Find exact minimal decimal representation up to 6 fractional digits.
+	for dec := 3; dec <= 6; dec++ {
+		mul := big.NewInt(1)
+		for i := 0; i < dec; i++ {
+			mul.Mul(mul, big.NewInt(10))
+		}
+		sc := new(big.Rat).Mul(r, new(big.Rat).SetInt(mul))
+		if sc.IsInt() {
+			return r.FloatString(dec)
+		}
+	}
+	return r.FloatString(6)
+}
+
+func isValidDE347HashTotal(ctt02 string, rawQtys []string) bool {
+	if !isStrictX12Decimal(ctt02) || len(ctt02) > 10 {
+		return false
+	}
+	// ASC X12 DE 347: unsigned sum of quantity digits with decimal points stripped, modulo 10^10.
+	var modTen10 = new(big.Int).Exp(big.NewInt(10), big.NewInt(10), nil)
+	sum := new(big.Int)
+	for _, raw := range rawQtys {
+		s := strings.TrimSpace(raw)
+		if !isStrictX12Decimal(s) {
+			continue
+		}
+		var digits strings.Builder
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c >= '0' && c <= '9' {
+				digits.WriteByte(c)
+			}
+		}
+		if digits.Len() == 0 {
+			continue
+		}
+		val, ok := new(big.Int).SetString(digits.String(), 10)
+		if !ok {
+			continue
+		}
+		sum.Add(sum, val)
+	}
+	sum.Mod(sum, modTen10)
+	// Also compare unsigned decimal-stripped CTT02.
+	var declDigits strings.Builder
+	for i := 0; i < len(ctt02); i++ {
+		if c := ctt02[i]; c >= '0' && c <= '9' {
+			declDigits.WriteByte(c)
+		}
+	}
+	if declVal, ok := new(big.Int).SetString(declDigits.String(), 10); ok {
+		declVal.Mod(declVal, modTen10)
+		if declVal.Cmp(sum) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidST01(st01 string) bool {
+	if len(st01) != 3 {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		c := st01[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
 func isValidYYYYMMDD(s string) bool {
 	if len(s) != 8 || !isAllDigits(s) {
 		return false
 	}
 	yyyy := int(s[0]-'0')*1000 + int(s[1]-'0')*100 + int(s[2]-'0')*10 + int(s[3]-'0')
+	if yyyy < 1900 || yyyy > 2999 {
+		return false
+	}
 	mm := int(s[4]-'0')*10 + int(s[5]-'0')
 	dd := int(s[6]-'0')*10 + int(s[7]-'0')
 	t := time.Date(yyyy, time.Month(mm), dd, 0, 0, 0, 0, time.UTC)
@@ -527,6 +760,24 @@ func expectedGS01ForST01(st01 string) string {
 		return "PC"
 	case "865":
 		return "CA"
+	case "837":
+		return "HC"
+	case "835":
+		return "HP"
+	case "270":
+		return "HS"
+	case "271":
+		return "HB"
+	case "276":
+		return "HR"
+	case "277":
+		return "HN"
+	case "278":
+		return "HI"
+	case "834":
+		return "BE"
+	case "275":
+		return "PI"
 	default:
 		return ""
 	}
@@ -559,7 +810,7 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "002",
+			TA1Code:    "010",
 			Message:    fmt.Sprintf("ISA01 authorization qualifier %q must be one of '00'..'06'", isa01),
 		})
 	}
@@ -573,7 +824,7 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "003",
+			TA1Code:    "012",
 			Message:    fmt.Sprintf("ISA03 security qualifier %q must be '00' or '01'", isa03),
 		})
 	}
@@ -609,7 +860,7 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "011",
+			TA1Code:    "014",
 			Message:    fmt.Sprintf("ISA09 date %q must be valid YYMMDD", ic.ISA[9]),
 		})
 	}
@@ -622,12 +873,12 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "012",
+			TA1Code:    "015",
 			Message:    fmt.Sprintf("ISA10 time %q must be valid HHMM", ic.ISA[10]),
 		})
 	}
-	isa05 := strings.TrimSpace(ic.ISA[5])
-	if len(isa05) != 2 {
+	isa05 := ic.ISA[5]
+	if len(isa05) != 2 || strings.TrimSpace(isa05) != isa05 {
 		issues = append(issues, Issue{
 			SegmentID:  "ISA",
 			ElementPos: 5,
@@ -640,8 +891,8 @@ func validateISA(ic *Interchange) []Issue {
 			Message:    fmt.Sprintf("ISA05 sender ID qualifier %q must be 2 characters", ic.ISA[5]),
 		})
 	}
-	isa07 := strings.TrimSpace(ic.ISA[7])
-	if len(isa07) != 2 {
+	isa07 := ic.ISA[7]
+	if len(isa07) != 2 || strings.TrimSpace(isa07) != isa07 {
 		issues = append(issues, Issue{
 			SegmentID:  "ISA",
 			ElementPos: 7,
@@ -665,11 +916,15 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "015",
+			TA1Code:    "017",
 			Message:    fmt.Sprintf("ISA12 interchange control version %q must be 5 digits", isa12),
 		})
 	} else if isaVersionHasRepSep(isa12) {
 		if len(isa11) != 1 || !isPrintableASCIIDelim(isa11[0]) || isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment {
+			ta1Code := "016"
+			if len(isa11) == 1 && (isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment) {
+				ta1Code = "022"
+			}
 			issues = append(issues, Issue{
 				SegmentID:  "ISA",
 				ElementPos: 11,
@@ -678,7 +933,7 @@ func validateISA(ic *Interchange) []Issue {
 				Severity:   "error",
 				Category:   "syntax",
 				Scope:      "interchange",
-				TA1Code:    "027",
+				TA1Code:    ta1Code,
 				Message:    fmt.Sprintf("ISA11 repetition separator %q invalid for ISA12=%s (must be 1 distinct printable punctuation byte)", isa11, isa12),
 			})
 		}
@@ -691,11 +946,11 @@ func validateISA(ic *Interchange) []Issue {
 			Severity:   "error",
 			Category:   "syntax",
 			Scope:      "interchange",
-			TA1Code:    "014",
+			TA1Code:    "016",
 			Message:    fmt.Sprintf("ISA11 standards identifier %q must be 'U' for ISA12=%s", isa11, isa12),
 		})
 	}
-	isa13 := strings.TrimSpace(ic.ISA[13])
+	isa13 := ic.ISA[13]
 	if len(isa13) != 9 || !isAllDigits(isa13) {
 		issues = append(issues, Issue{
 			SegmentID:  "ISA",
@@ -832,6 +1087,27 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 			rep.InterchangeIssues = append(rep.InterchangeIssues, *iss)
 		}
 	}
+	for _, seg := range ic.MisplacedTA1Segments {
+		scope := "interchange"
+		ak3 := ""
+		ta1Code := "022"
+		if seg.PosInSet > 0 {
+			scope = "set"
+			ak3 = "2"
+			ta1Code = ""
+		}
+		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
+			SegmentPos: seg.PosInSet,
+			SegmentID:  "TA1",
+			AK3Code:    ak3,
+			TA1Code:    ta1Code,
+			Code:       "ERR_MISPLACED_TA1",
+			Severity:   "error",
+			Category:   "syntax",
+			Scope:      scope,
+			Message:    "TA1 segment is only valid at interchange level before the first GS segment (ASC X12.5 §4.1.3)",
+		})
+	}
 	for _, seg := range ic.StraySegments {
 		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 			SegmentID: seg.ID,
@@ -846,7 +1122,13 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 
 	isa13 := ""
 	if len(ic.ISA) > 13 {
-		isa13 = strings.TrimSpace(ic.ISA[13])
+		isa13 = ic.ISA[13]
+	}
+	realGroupCount := 0
+	for i := range ic.Groups {
+		if ic.Groups[i].HasGS {
+			realGroupCount++
+		}
 	}
 	if !ic.HasIEA {
 		rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
@@ -855,11 +1137,22 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 			Severity:  "error",
 			Category:  "syntax",
 			Scope:     "interchange",
-			TA1Code:   "022",
+			TA1Code:   "023",
 			Message:   "Missing IEA interchange trailer segment",
 		})
 	} else {
-		if n, err := strconv.Atoi(strings.TrimSpace(ic.DeclaredIEA01)); err != nil || n != len(ic.Groups) {
+		if realGroupCount == 0 && len(ic.Groups) == 0 && len(ic.TA1Segments) == 0 && len(ic.MisplacedTA1Segments) == 0 {
+			rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
+				SegmentID: "ISA",
+				Code:      "ERR_EMPTY_INTERCHANGE",
+				Severity:  "error",
+				Category:  "syntax",
+				Scope:     "interchange",
+				TA1Code:   "022",
+				Message:   "Interchange contains neither a GS..GE functional group nor a TA1 segment",
+			})
+		}
+		if n, ok := parseUnsignedN0(ic.DeclaredIEA01); !ok || n != realGroupCount {
 			rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 				SegmentID:  "IEA",
 				ElementPos: 1,
@@ -869,10 +1162,10 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 				Category:   "syntax",
 				Scope:      "interchange",
 				TA1Code:    "021",
-				Message:    fmt.Sprintf("IEA01 declares %q functional groups, actual count is %d", ic.DeclaredIEA01, len(ic.Groups)),
+				Message:    fmt.Sprintf("IEA01 declares %q functional groups, actual count is %d", ic.DeclaredIEA01, realGroupCount),
 			})
 		}
-		if strings.TrimSpace(ic.DeclaredIEA02) != isa13 {
+		if ic.DeclaredIEA02 != isa13 {
 			rep.InterchangeIssues = append(rep.InterchangeIssues, Issue{
 				SegmentID:  "IEA",
 				ElementPos: 2,
@@ -1011,7 +1304,7 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 					Message:   fmt.Sprintf("Missing GE trailer for GS control #%s", grp.GS06),
 				})
 			} else {
-				if n, err := strconv.Atoi(strings.TrimSpace(grp.DeclaredGE01)); err != nil || n != len(grp.TransactionSets) {
+				if n, ok := parseUnsignedN0(grp.DeclaredGE01); !ok || n != len(grp.TransactionSets) {
 					gIssues = append(gIssues, Issue{
 						SegmentID:  "GE",
 						ElementPos: 1,
@@ -1025,7 +1318,7 @@ func ValidateDetailed(ic *Interchange) ValidationReport {
 						Message:    fmt.Sprintf("GE01 declares %q transaction sets, actual count is %d", grp.DeclaredGE01, len(grp.TransactionSets)),
 					})
 				}
-				if strings.TrimSpace(grp.DeclaredGE02) != gs06 {
+				if grp.DeclaredGE02 != gs06 {
 					gIssues = append(gIssues, Issue{
 						SegmentID:  "GE",
 						ElementPos: 2,
@@ -1088,8 +1381,23 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 		issues = append(issues, iss)
 	}
 
+	st01 := strings.TrimSpace(ts.ST01)
+	if !isValidST01(st01) {
+		add(Issue{
+			SegmentPos: 1,
+			SegmentID:  "ST",
+			ElementPos: 1,
+			ElemRef:    "143",
+			AK5Code:    "1",
+			BadVal:     ts.ST01,
+			Code:       "ERR_ST01_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Message:    fmt.Sprintf("Seg #1 (ST01): Transaction set identifier %q must be 3 uppercase alphanumerics", ts.ST01),
+		})
+	}
 	if grp != nil && grp.HasGS {
-		if wantGS01 := expectedGS01ForST01(strings.TrimSpace(ts.ST01)); wantGS01 != "" && strings.TrimSpace(grp.GS01) != wantGS01 {
+		if wantGS01 := expectedGS01ForST01(st01); wantGS01 != "" && strings.TrimSpace(grp.GS01) != wantGS01 {
 			add(Issue{
 				SegmentPos: 1,
 				SegmentID:  "ST",
@@ -1104,7 +1412,32 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 		}
 	}
 	st02 := strings.TrimSpace(ts.ST02)
-	if seenST02 != nil && st02 != "" {
+	if st02 == "" {
+		add(Issue{
+			SegmentPos: 1,
+			SegmentID:  "ST",
+			ElementPos: 2,
+			ElemRef:    "329",
+			AK5Code:    "7",
+			Code:       "ERR_ST_MISSING_CONTROL",
+			Severity:   "error",
+			Category:   "syntax",
+			Message:    "Seg #1 (ST02): Transaction set control number is empty",
+		})
+	} else if len(st02) > 9 {
+		add(Issue{
+			SegmentPos: 1,
+			SegmentID:  "ST",
+			ElementPos: 2,
+			ElemRef:    "329",
+			AK5Code:    "7",
+			BadVal:     ts.ST02,
+			Code:       "ERR_ST02_INVALID",
+			Severity:   "error",
+			Category:   "syntax",
+			Message:    fmt.Sprintf("Seg #1 (ST02): Control number %q exceeds max 9 characters", ts.ST02),
+		})
+	} else if seenST02 != nil {
 		if seenST02[st02] {
 			add(Issue{
 				SegmentPos: 1,
@@ -1123,44 +1456,70 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 
 	var hlCount, po1Count, it1Count, linCount, pocCount int
 	var hashTotal *big.Rat
+	var hashRawQtys []string
 	hasHashQty := false
-	isStrictDecimal := func(s string) bool {
-		if s == "" || strings.ContainsAny(s, "/eE") {
-			return false
-		}
-		if s[0] == '+' || s[0] == '-' {
-			s = s[1:]
-		}
-		if s == "" {
-			return false
-		}
-		dot := false
-		for i := 0; i < len(s); i++ {
-			c := s[i]
-			if c == '.' {
-				if dot {
-					return false
-				}
-				dot = true
-			} else if c < '0' || c > '9' {
-				return false
-			}
-		}
-		return true
-	}
 	addHashQty := func(raw string) {
 		s := strings.TrimSpace(raw)
-		if !isStrictDecimal(s) {
+		if !isStrictX12Decimal(s) {
 			return
 		}
-		if r, ok := new(big.Rat).SetString(s); ok {
+		if r, ok := parseExactMoneyRat(s); ok {
 			if hashTotal == nil {
 				hashTotal = new(big.Rat)
 			}
 			hashTotal.Add(hashTotal, r)
+			hashRawQtys = append(hashRawQtys, s)
 			hasHashQty = true
 		}
 	}
+
+	// LS / LE loop pairing state.
+	var openLS string
+	var openLSPos int
+
+	// 837 CLM balancing state (gated strictly to st01 == "837").
+	is837 := st01 == "837"
+	var inClaim bool
+	var claimID string
+	var claimSegPos int
+	var claimTotal *big.Rat
+	var claimTotalValid bool
+	var claimLinesSum *big.Rat
+	var claimLineCount int
+	var claimHasInvalidSV bool
+	flushClaim := func() {
+		if !inClaim {
+			return
+		}
+		if claimTotalValid && !claimHasInvalidSV {
+			sum := claimLinesSum
+			if sum == nil {
+				sum = new(big.Rat)
+			}
+			if (claimLineCount > 0 && sum.Cmp(claimTotal) != 0) || (claimLineCount == 0 && claimTotal.Sign() != 0) {
+				add(Issue{
+					SegmentPos: claimSegPos,
+					SegmentID:  "CLM",
+					ElementPos: 2,
+					Code:       "ERR_CLM_BALANCE_MISMATCH",
+					Severity:   "error",
+					Category:   "business",
+					Message: fmt.Sprintf(
+						"Claim %s (seg #%d): CLM02 total %s != sum of %d service lines %s",
+						claimID, claimSegPos, formatMoneyRat(claimTotal), claimLineCount, formatMoneyRat(sum),
+					),
+				})
+			}
+		}
+		inClaim = false
+		claimID = ""
+		claimTotal = nil
+		claimTotalValid = false
+		claimLinesSum = nil
+		claimLineCount = 0
+		claimHasInvalidSV = false
+	}
+
 	for _, seg := range ts.Segments {
 		if !isValidSegmentID(seg.ID) {
 			add(Issue{
@@ -1175,26 +1534,189 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			})
 			continue
 		}
+		if len(seg.Elements) < 2 {
+			add(Issue{
+				SegmentPos: seg.PosInSet,
+				SegmentID:  seg.ID,
+				ElementPos: 1,
+				AK3Code:    "8",
+				AK4Code:    "1",
+				Code:       "ERR_EMPTY_SEGMENT",
+				Severity:   "error",
+				Category:   "syntax",
+				Message:    fmt.Sprintf("Seg #%d (%s): Segment has no data elements", seg.PosInSet, seg.ID),
+			})
+			continue
+		}
 		switch seg.ID {
+		case "LS":
+			ls01 := strings.TrimSpace(seg.Elem(1))
+			if ls01 == "" {
+				add(Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "LS",
+					ElementPos: 1,
+					ElemRef:    "447",
+					AK3Code:    "8",
+					AK4Code:    "1",
+					Code:       "ERR_LS_LE_MISMATCH",
+					Severity:   "error",
+					Category:   "syntax",
+					Message:    fmt.Sprintf("Seg #%d (LS): Mandatory LS01 loop identifier missing", seg.PosInSet),
+				})
+			} else if openLS != "" {
+				add(Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "LS",
+					ElementPos: 1,
+					ElemRef:    "447",
+					AK3Code:    "2",
+					BadVal:     ls01,
+					Code:       "ERR_LS_LE_MISMATCH",
+					Severity:   "error",
+					Category:   "syntax",
+					Message:    fmt.Sprintf("Seg #%d (LS*%s): Nested LS opened before closing LS*%s (seg #%d)", seg.PosInSet, ls01, openLS, openLSPos),
+				})
+			} else {
+				openLS = ls01
+				openLSPos = seg.PosInSet
+			}
+		case "LE":
+			le01 := strings.TrimSpace(seg.Elem(1))
+			if openLS == "" {
+				add(Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "LE",
+					ElementPos: 1,
+					ElemRef:    "447",
+					AK3Code:    "2",
+					BadVal:     le01,
+					Code:       "ERR_LS_LE_MISMATCH",
+					Severity:   "error",
+					Category:   "syntax",
+					Message:    fmt.Sprintf("Seg #%d (LE*%s): Unexpected LE segment with no open LS loop", seg.PosInSet, le01),
+				})
+			} else if le01 != openLS {
+				add(Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "LE",
+					ElementPos: 1,
+					ElemRef:    "447",
+					AK3Code:    "8",
+					AK4Code:    "7",
+					BadVal:     le01,
+					Code:       "ERR_LS_LE_MISMATCH",
+					Severity:   "error",
+					Category:   "syntax",
+					Message:    fmt.Sprintf("Seg #%d (LE*%s): LE01 does not match open LS01 %q (seg #%d)", seg.PosInSet, le01, openLS, openLSPos),
+				})
+				openLS = ""
+				openLSPos = 0
+			} else {
+				openLS = ""
+				openLSPos = 0
+			}
 		case "HL":
+			if is837 {
+				flushClaim()
+			}
 			hlCount++
 		case "LIN":
 			linCount++
 		case "POC":
 			pocCount++
+			if st01 == "860" || st01 == "865" {
+				addHashQty(seg.Elem(3))
+			}
+		case "QTY":
+			if st01 == "846" {
+				addHashQty(seg.Elem(2))
+			}
 		case "PO1":
 			po1Count++
-			if ts.ST01 == "850" || ts.ST01 == "855" {
+			if st01 == "850" || st01 == "855" {
 				addHashQty(seg.Elem(2))
 			}
 		case "IT1":
 			it1Count++
-			if ts.ST01 == "810" {
+			if st01 == "810" {
 				addHashQty(seg.Elem(2))
 			}
 		case "SN1":
-			if ts.ST01 == "856" {
+			if st01 == "856" {
 				addHashQty(seg.Elem(2))
+			}
+		case "CLM":
+			if is837 {
+				flushClaim()
+				inClaim = true
+				claimSegPos = seg.PosInSet
+				claimID = truncateStrForDiag(strings.TrimSpace(seg.Elem(1)), maxDiagSnippetLen)
+				clm02 := strings.TrimSpace(seg.Elem(2))
+				if r, ok := parseExactMoneyRat(clm02); ok {
+					claimTotal = r
+					claimTotalValid = true
+				} else {
+					add(Issue{
+						SegmentPos: seg.PosInSet,
+						SegmentID:  "CLM",
+						ElementPos: 2,
+						AK3Code:    "8",
+						AK4Code:    "6",
+						BadVal:     clm02,
+						Code:       "ERR_CLM02_INVALID_AMOUNT",
+						Severity:   "error",
+						Category:   "syntax",
+						Message:    fmt.Sprintf("Claim %s (seg #%d): invalid CLM02 amount %q", claimID, seg.PosInSet, truncateStrForDiag(clm02, maxDiagSnippetLen)),
+					})
+				}
+			}
+		case "SV1", "SV2", "SV3":
+			if is837 && inClaim {
+				chargePos := 2
+				if seg.ID == "SV2" {
+					chargePos = 3
+				}
+				amt := strings.TrimSpace(seg.Elem(chargePos))
+				if r, ok := parseExactMoneyRat(amt); ok {
+					if claimLinesSum == nil {
+						claimLinesSum = new(big.Rat)
+					}
+					claimLinesSum.Add(claimLinesSum, r)
+					claimLineCount++
+				} else {
+					claimHasInvalidSV = true
+					add(Issue{
+						SegmentPos: seg.PosInSet,
+						SegmentID:  seg.ID,
+						ElementPos: chargePos,
+						AK3Code:    "8",
+						AK4Code:    "6",
+						BadVal:     amt,
+						Code:       "ERR_SV_INVALID_AMOUNT",
+						Severity:   "error",
+						Category:   "syntax",
+						Message:    fmt.Sprintf("Claim %s (seg #%d): invalid %s%02d charge %q", claimID, seg.PosInSet, seg.ID, chargePos, truncateStrForDiag(amt, maxDiagSnippetLen)),
+					})
+				}
+			}
+		case "NM1":
+			if strings.TrimSpace(seg.Elem(8)) == "XX" {
+				npi := strings.TrimSpace(seg.Elem(9))
+				if !VerifyNPI([]byte(npi)) {
+					add(Issue{
+						SegmentPos: seg.PosInSet,
+						SegmentID:  "NM1",
+						ElementPos: 9,
+						AK3Code:    "8",
+						AK4Code:    "7",
+						BadVal:     npi,
+						Code:       "ERR_INVALID_NPI",
+						Severity:   "error",
+						Category:   "business",
+						Message:    fmt.Sprintf("Seg #%d (NM1*XX): invalid 10-digit NPI check digit %q", seg.PosInSet, truncateStrForDiag(npi, maxDiagSnippetLen)),
+					})
+				}
 			}
 		case "MAN":
 			if seg.Elem(1) == "GM" {
@@ -1217,9 +1739,9 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			}
 		case "CTT":
 			if ctt01 := strings.TrimSpace(seg.Elem(1)); ctt01 != "" {
-				declared, err := strconv.Atoi(ctt01)
+				declared, ok := parseUnsignedN0(ctt01)
 				expected := -1
-				switch ts.ST01 {
+				switch st01 {
 				case "856":
 					expected = hlCount
 				case "850", "855":
@@ -1231,7 +1753,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 				case "860", "865":
 					expected = pocCount
 				}
-				if err != nil || (expected >= 0 && declared != expected) {
+				if !ok || (expected >= 0 && declared != expected) {
 					add(Issue{
 						SegmentPos: seg.PosInSet,
 						SegmentID:  "CTT",
@@ -1247,20 +1769,16 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 					})
 				}
 			}
-			if ctt02 := strings.TrimSpace(seg.Elem(2)); ctt02 != "" && (ts.ST01 == "850" || ts.ST01 == "855" || ts.ST01 == "810" || ts.ST01 == "856") {
-				var declHash *big.Rat
-				ok := isStrictDecimal(ctt02)
-				if ok {
-					declHash, ok = new(big.Rat).SetString(ctt02)
-				}
+			if ctt02 := strings.TrimSpace(seg.Elem(2)); ctt02 != "" && (st01 == "850" || st01 == "855" || st01 == "810" || st01 == "856" || st01 == "846" || st01 == "860" || st01 == "865") {
+				declHash, ok := parseExactMoneyRat(ctt02)
 				want := hashTotal
 				if !hasHashQty {
 					want = new(big.Rat)
 				}
-				if !ok || declHash.Cmp(want) != 0 {
+				if !ok || (declHash.Cmp(want) != 0 && !isValidDE347HashTotal(ctt02, hashRawQtys)) {
 					sumStr := "0.00"
 					if hashTotal != nil {
-						sumStr = hashTotal.FloatString(2)
+						sumStr = formatMoneyRat(hashTotal)
 					}
 					add(Issue{
 						SegmentPos: seg.PosInSet,
@@ -1277,11 +1795,44 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 					})
 				}
 			}
+		case "SE":
+			if is837 {
+				flushClaim()
+			}
+			if openLS != "" {
+				add(Issue{
+					SegmentPos: seg.PosInSet,
+					SegmentID:  "LE",
+					AK3Code:    "3",
+					BadVal:     openLS,
+					Code:       "ERR_LS_LE_MISMATCH",
+					Severity:   "error",
+					Category:   "syntax",
+					Message:    fmt.Sprintf("Seg #%d (SE): Unclosed LS*%s loop opened at seg #%d", seg.PosInSet, openLS, openLSPos),
+				})
+				openLS = ""
+				openLSPos = 0
+			}
 		}
+	}
+	if is837 {
+		flushClaim()
+	}
+	if openLS != "" && !ts.HasSE {
+		add(Issue{
+			SegmentPos: len(ts.Segments),
+			SegmentID:  "LE",
+			AK3Code:    "3",
+			BadVal:     openLS,
+			Code:       "ERR_LS_LE_MISMATCH",
+			Severity:   "error",
+			Category:   "syntax",
+			Message:    fmt.Sprintf("Unclosed LS*%s loop opened at seg #%d before end of transaction set", openLS, openLSPos),
+		})
 	}
 
 	var hlTree *HLTree
-	if ts.ST01 == "856" || hlCount > 0 {
+	if st01 == "856" || hlCount > 0 {
 		var hlIssues []Issue
 		hlTree, hlIssues = BuildHLTree(ts)
 		for _, hi := range hlIssues {
@@ -1305,7 +1856,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 	}
 
 	actualSegs := len(ts.Segments)
-	if n, err := strconv.Atoi(strings.TrimSpace(ts.DeclaredSE01)); err != nil || n != actualSegs {
+	if n, ok := parseUnsignedN0(ts.DeclaredSE01); !ok || n != actualSegs {
 		add(Issue{
 			SegmentPos: actualSegs,
 			SegmentID:  "SE",
@@ -1319,7 +1870,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 			Message:    fmt.Sprintf("Seg #%d (SE01): Declared %s segments, actual ST..SE count is %d", actualSegs, ts.DeclaredSE01, actualSegs),
 		})
 	}
-	if strings.TrimSpace(ts.DeclaredSE02) != st02 {
+	if ts.DeclaredSE02 != st02 {
 		add(Issue{
 			SegmentPos: actualSegs,
 			SegmentID:  "SE",
