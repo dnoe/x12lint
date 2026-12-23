@@ -37,6 +37,8 @@
     ],
     "po_date": "20261201",
     "po_number": "PO-4491820",
+    "terms_discount_days": 10,
+    "terms_discount_percent": "2",
     "terms_net_days": 30,
     "terms_type_code": "01",
     "total_cents": 31500,

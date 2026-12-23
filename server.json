@@ -3,7 +3,7 @@
   "name": "io.github.dnoe/x12lint",
   "title": "X12Lint (ANSI X12 EDI)",
   "description": "ANSI X12 EDI linter, 850/856/810/997 validator, SSCC-18 check & PII redactor MCP server.",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "websiteUrl": "https://x12hook.dev",
   "repository": {
     "url": "https://github.com/dnoe/x12lint",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/dnoe/x12lint:0.3.9",
+      "identifier": "ghcr.io/dnoe/x12lint:0.3.10",
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
