@@ -920,7 +920,7 @@ func validateISA(ic *Interchange) []Issue {
 			Message:    fmt.Sprintf("ISA12 interchange control version %q must be 5 digits", isa12),
 		})
 	} else if isaVersionHasRepSep(isa12) {
-		if len(isa11) != 1 || !isPrintableASCIIDelim(isa11[0]) || isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment {
+		if len(isa11) != 1 || !isValidDelim(isa11[0]) || isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment {
 			ta1Code := "016"
 			if len(isa11) == 1 && (isa11[0] == ic.Delimiters.Element || isa11[0] == ic.Delimiters.Component || isa11[0] == ic.Delimiters.Segment) {
 				ta1Code = "022"
@@ -934,7 +934,7 @@ func validateISA(ic *Interchange) []Issue {
 				Category:   "syntax",
 				Scope:      "interchange",
 				TA1Code:    ta1Code,
-				Message:    fmt.Sprintf("ISA11 repetition separator %q invalid for ISA12=%s (must be 1 distinct printable punctuation byte)", isa11, isa12),
+				Message:    fmt.Sprintf("ISA11 repetition separator %q invalid for ISA12=%s (must be 1 distinct printable punctuation or ASCII separator 0x1C-0x1F byte)", isa11, isa12),
 			})
 		}
 	} else if isa11 != "U" {

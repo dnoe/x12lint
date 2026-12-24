@@ -249,11 +249,72 @@ func TestDelimiterCollisionsAndAlphanumericRejected(t *testing.T) {
 		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*AAG*PO~",
 		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P***GS*PO~",
 		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*^*00501*000000777*0*P*^~GS*PO~",
+		// Non-separator C0 control bytes (e.g. 0x00, 0x07, 0x1B) remain rejected.
+		"ISA\x0000\x00          \x0000\x00          \x00ZZ\x00ACME           \x00ZZ\x00TARGET         \x00261208\x001200\x00U\x0000401\x00000000777\x000\x00P\x00>~GS\x00PO~",
+		"ISA\x1b00\x1b          \x1b00\x1b          \x1bZZ\x1bACME           \x1bZZ\x1bTARGET         \x1b261208\x1b1200\x1bU\x1b00401\x1b000000777\x1b0\x1bP\x1b>~GS\x1bPO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*\x07~GS*PO~",
+		// Duplicate ASCII Information Separators must still be rejected.
+		"ISA\x1d00\x1d          \x1d00\x1d          \x1dZZ\x1dACME           \x1dZZ\x1dTARGET         \x1d261208\x1d1200\x1d\x1e\x1d00501\x1d000000777\x1d0\x1dP\x1d\x1d\x1cGS\x1dPO\x1c",
+		"ISA\x1d00\x1d          \x1d00\x1d          \x1dZZ\x1dACME           \x1dZZ\x1dTARGET         \x1d261208\x1d1200\x1d\x1d\x1d00501\x1d000000777\x1d0\x1dP\x1d\x1f\x1cGS\x1dPO\x1c",
 	}
 	for _, hdr := range badHeaders {
 		if _, _, err := ExtractDelimiters([]byte(hdr)); !errors.Is(err, ErrInvalidDelimiter) {
 			t.Fatalf("expected ErrInvalidDelimiter for %q, got %v", hdr[:107], err)
 		}
+	}
+}
+
+func TestASCIIInfoSeparatorDelimiters(t *testing.T) {
+	// Standard ASC X12.6 non-printable delimiter quad (FedEx / DoD DLMS):
+	// Element=0x1D (GS), Repetition=0x1E (RS), Component=0x1F (US), Segment=0x1C (FS).
+	base5010 := "ISA*00*          *00*          *ZZ*ACMESUPPLIER   *01*006949550      *261208*2145*^*00501*000000842*0*P*:~" +
+		"GS*PO*ACMESUPPLIER*006949550*20261208*2145*842*X*005010~" +
+		"ST*850*0001~" +
+		"BEG*00*NE*PO-1D**20261208~" +
+		"N1*ST*TARGET DC 0558*92*0558~" +
+		"PO1*1*2*EA*10.50~CTT*1~SE*6*0001~GE*1*842~IEA*1*000000842~"
+
+	r := strings.NewReplacer("*", "\x1d", "^", "\x1e", ":", "\x1f", "~", "\x1c")
+	wire := []byte(r.Replace(base5010))
+
+	ic, err := Parse(wire)
+	if err != nil {
+		t.Fatalf("Parse(0x1D/0x1E/0x1F/0x1C) failed: %v", err)
+	}
+	if ic.Delimiters.Element != 0x1D || ic.Delimiters.Repetition != 0x1E || ic.Delimiters.Component != 0x1F || ic.Delimiters.Segment != 0x1C {
+		t.Fatalf("unexpected raw delimiters: %+v", ic.Delimiters)
+	}
+	if ic.Delimiters.ElementStr != `\x1d` || ic.Delimiters.RepStr != `\x1e` || ic.Delimiters.CompStr != `\x1f` || ic.Delimiters.SegStr != `\x1c` {
+		t.Fatalf("unexpected display delimiters: %+v", ic.Delimiters)
+	}
+	if issues := Validate(ic); HasErrors(issues) {
+		t.Fatalf("expected valid 0x1D/0x1E/0x1F/0x1C interchange, got %+v", issues)
+	}
+
+	// Verify ParseAll, Format, Redact, and StreamValidate across two concatenated 0x1D interchanges.
+	wire2 := bytes.ReplaceAll(wire, []byte("000000842"), []byte("000000843"))
+	multi := append(append([]byte(nil), wire...), wire2...)
+	ics, err := ParseAll(multi)
+	if err != nil || len(ics) != 2 {
+		t.Fatalf("ParseAll multi-0x1D: len=%d err=%v", len(ics), err)
+	}
+	redacted, err := Redact(multi)
+	if err != nil {
+		t.Fatalf("Redact multi-0x1D failed: %v", err)
+	}
+	if len(redacted) != len(multi) {
+		t.Fatalf("Redact changed byte length: got %d want %d", len(redacted), len(multi))
+	}
+	formatted, err := Format(wire, false)
+	if err != nil {
+		t.Fatalf("Format(0x1D) failed: %v", err)
+	}
+	if _, err := Parse(formatted); err != nil {
+		t.Fatalf("re-parse after Format(0x1D) failed: %v", err)
+	}
+	rep, err := StreamValidate(bytes.NewReader(multi), StreamOptions{})
+	if err != nil || rep.Interchanges != 2 || rep.TotalErrors != 0 {
+		t.Fatalf("StreamValidate multi-0x1D: rep=%+v err=%v", rep, err)
 	}
 }
 

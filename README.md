@@ -64,7 +64,7 @@ jobs:
 | --- | --- | --- | --- |
 | `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
 | `extra-args` | No | `""` | Additional flags passed to `x12lint check`. |
-| `version` | No | `latest` | Release tag (e.g. `v0.3.10`), `latest`, or `source` to build from source. |
+| `version` | No | `latest` | Release tag (e.g. `v0.3.11`), `latest`, or `source` to build from source. |
 
 ## Protocol Conformance Suite (`x12conform` & `conformance`)
 

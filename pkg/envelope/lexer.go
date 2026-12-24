@@ -54,11 +54,18 @@ func isPrintableASCIIDelim(b byte) bool {
 	return b >= 0x21 && b <= 0x7E && !isAlphaNumOrSpace(b)
 }
 
+func isASCIIInfoSep(b byte) bool {
+	return b >= 0x1C && b <= 0x1F
+}
+
+// isValidDelim accepts printable non-alphanumeric ASCII punctuation and the four
+// ASC X12.6 ASCII Information Separators (0x1C FS, 0x1D GS, 0x1E RS, 0x1F US).
+func isValidDelim(b byte) bool {
+	return isPrintableASCIIDelim(b) || isASCIIInfoSep(b)
+}
+
 func isValidSegTerm(b byte) bool {
-	if isPrintableASCIIDelim(b) {
-		return true
-	}
-	return b == '\r' || b == '\n' || (b >= 0x1C && b <= 0x1F)
+	return isValidDelim(b) || b == '\r' || b == '\n'
 }
 
 func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
@@ -69,7 +76,7 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 		return Delimiters{}, nil, ErrMissingISA
 	}
 	elemSep := buf[3]
-	if !isPrintableASCIIDelim(elemSep) {
+	if !isValidDelim(elemSep) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
 
@@ -110,10 +117,10 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	}
 	// If ISA16 contains extra characters before a real terminator (e.g. ISA*...*>>~ or ISA*...*>:~),
 	// detect that ISA16 length != 1 and return ErrInvalidDelimiter rather than picking byte 2 as segTerm.
-	if isPrintableASCIIDelim(compSep) && isPrintableASCIIDelim(segTerm) && compSep == segTerm {
+	if isValidDelim(compSep) && isValidDelim(segTerm) && compSep == segTerm {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
-	if compSep == elemSep || !isPrintableASCIIDelim(compSep) {
+	if compSep == elemSep || !isValidDelim(compSep) {
 		return Delimiters{}, nil, ErrInvalidDelimiter
 	}
 	if segTerm == elemSep || segTerm == compSep || !isValidSegTerm(segTerm) {
@@ -121,7 +128,7 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	}
 	// Check whether the next bytes after ISA16+1 look like a valid segment start or EOF
 	// (prevents treating 2nd char of a multi-char ISA16 like "GS" or ":\n" wrongly when ISA16="::").
-	if isa16Idx+2 < len(buf) && isPrintableASCIIDelim(segTerm) && isAlphaNumOrSpace(buf[isa16Idx+2]) {
+	if isa16Idx+2 < len(buf) && isValidDelim(segTerm) && isAlphaNumOrSpace(buf[isa16Idx+2]) {
 		// Standard case: e.g. ":~GS" -> buf[isa16Idx+2] is 'G'.
 	}
 	if isa16Idx+2 < len(buf) && (buf[isa16Idx+1] == ':' || buf[isa16Idx+1] == '>') && isValidSegTerm(buf[isa16Idx+2]) {
@@ -144,9 +151,9 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 			if cand == elemSep || cand == compSep || cand == segTerm {
 				return Delimiters{}, nil, ErrInvalidDelimiter
 			}
-			if isPrintableASCIIDelim(cand) {
+			if isValidDelim(cand) {
 				repSep = cand
-				repStr = string(repSep)
+				repStr = formatDelimDisplay(repSep)
 			}
 			// Leave Repetition=0 on alphanumeric ISA11 (e.g. "A") so validateISA
 			// reports TA105 code "016" instead of hard-failing delimiter extraction.
@@ -158,9 +165,9 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 		Component:  compSep,
 		Segment:    segTerm,
 		Repetition: repSep,
-		ElementStr: string(elemSep),
-		CompStr:    string(compSep),
-		SegStr:     formatTermDisplay(segTerm),
+		ElementStr: formatDelimDisplay(elemSep),
+		CompStr:    formatDelimDisplay(compSep),
+		SegStr:     formatDelimDisplay(segTerm),
 		RepStr:     repStr,
 	}
 	return d, isaElems, nil
@@ -179,7 +186,7 @@ func isaVersionHasRepSep(ver string) bool {
 	return v >= "00402"
 }
 
-func formatTermDisplay(b byte) string {
+func formatDelimDisplay(b byte) string {
 	switch b {
 	case '\n':
 		return `\n`
@@ -199,7 +206,7 @@ func formatTermDisplay(b byte) string {
 }
 
 func isISAPrefix(buf []byte) bool {
-	return len(buf) >= 4 && buf[0] == 'I' && buf[1] == 'S' && buf[2] == 'A' && isPrintableASCIIDelim(buf[3])
+	return len(buf) >= 4 && buf[0] == 'I' && buf[1] == 'S' && buf[2] == 'A' && isValidDelim(buf[3])
 }
 
 // matchBinarySegment detects length-prefixed ASC X12 BIN or BDS segments at buf[pos:].
