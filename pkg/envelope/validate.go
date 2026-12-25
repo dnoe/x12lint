@@ -750,6 +750,12 @@ func expectedGS01ForST01(st01 string) string {
 		return "IB"
 	case "210":
 		return "IM"
+	case "852":
+		return "PD"
+	case "812":
+		return "CD"
+	case "832":
+		return "SC"
 	case "753":
 		return "RF"
 	case "754":
@@ -1748,7 +1754,7 @@ func validateTransactionSetWithContext(ts *TransactionSet, grp *FunctionalGroup,
 					expected = po1Count
 				case "810":
 					expected = it1Count
-				case "846":
+				case "846", "852", "832":
 					expected = linCount
 				case "860", "865":
 					expected = pocCount

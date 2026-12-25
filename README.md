@@ -16,7 +16,7 @@ go install github.com/dnoe/x12lint/cmd/x12conform@latest
 ## Subcommands (`x12lint`)
 
 ```bash
-# Auto-detect ISA delimiters, check ISA/GS/ST/SE/GE/IEA trailers, CTT counts, HL DAGs & GS1 SSCC-18 Mod-10
+# Auto-detect ISA delimiters, check ISA/GS/ST/SE/GE/IEA trailers, GS01/ST01 (incl. 210/852/812/832), CTT counts, HL DAGs & GS1 SSCC-18 Mod-10
 x12lint check inbound_856.x12
 
 # Pretty-print one segment per line (or --single-line stream)
@@ -64,7 +64,7 @@ jobs:
 | --- | --- | --- | --- |
 | `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
 | `extra-args` | No | `""` | Additional flags passed to `x12lint check`. |
-| `version` | No | `latest` | Release tag (e.g. `v0.3.12`), `latest`, or `source` to build from source. |
+| `version` | No | `latest` | Release tag (e.g. `v0.3.13`), `latest`, or `source` to build from source. |
 
 ## Protocol Conformance Suite (`x12conform` & `conformance`)
 

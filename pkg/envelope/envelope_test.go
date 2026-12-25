@@ -833,3 +833,79 @@ func TestRedactAndFormatMultiInterchangeGapsAndFailClosed(t *testing.T) {
 		t.Fatal("expected Format to fail closed on missing IEA")
 	}
 }
+
+func TestExpectedGS01AndCTTFor210_852_812_832(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "210_valid_IM",
+			raw:  "ISA*00*          *00*          *ZZ*CARRIER        *ZZ*SHIPPER        *261225*1200*U*00401*000000210*0*P*>~GS*IM*CARRIER*SHIPPER*20261225*1200*210*X*004010~ST*210*0001~B3**INV210*SHIP1*PP*L*20261225*15000**20261226*SCAC~SE*3*0001~GE*1*210~IEA*1*000000210~",
+		},
+		{
+			name: "210_bad_GS01",
+			raw:  "ISA*00*          *00*          *ZZ*CARRIER        *ZZ*SHIPPER        *261225*1200*U*00401*000000211*0*P*>~GS*IN*CARRIER*SHIPPER*20261225*1200*211*X*004010~ST*210*0001~B3**INV210*SHIP1*PP*L*20261225*15000**20261226*SCAC~SE*3*0001~GE*1*211~IEA*1*000000211~",
+			want: "ERR_GS01_ST01_MISMATCH",
+		},
+		{
+			name: "852_valid_PD_CTT",
+			raw:  "ISA*00*          *00*          *ZZ*RETAILER       *ZZ*VENDOR         *261225*1200*U*00401*000000852*0*P*>~GS*PD*RETAILER*VENDOR*20261225*1200*852*X*004010~ST*852*0001~XQ*H*20261225~LIN*1*UP*012345678905~ZA*QS*10*EA~CTT*1~SE*6*0001~GE*1*852~IEA*1*000000852~",
+		},
+		{
+			name: "852_CTT_mismatch",
+			raw:  "ISA*00*          *00*          *ZZ*RETAILER       *ZZ*VENDOR         *261225*1200*U*00401*000000853*0*P*>~GS*PD*RETAILER*VENDOR*20261225*1200*853*X*004010~ST*852*0001~XQ*H*20261225~LIN*1*UP*012345678905~ZA*QS*10*EA~CTT*2~SE*6*0001~GE*1*853~IEA*1*000000853~",
+			want: "ERR_CTT01_COUNT_MISMATCH",
+		},
+		{
+			name: "812_valid_CD",
+			raw:  "ISA*00*          *00*          *ZZ*RETAILER       *ZZ*VENDOR         *261225*1200*U*00401*000000812*0*P*>~GS*CD*RETAILER*VENDOR*20261225*1200*812*X*004010~ST*812*0001~BCD*20261225*ADJ1*I*2500*C~SE*3*0001~GE*1*812~IEA*1*000000812~",
+		},
+		{
+			name: "812_bad_GS01",
+			raw:  "ISA*00*          *00*          *ZZ*RETAILER       *ZZ*VENDOR         *261225*1200*U*00401*000000813*0*P*>~GS*IN*RETAILER*VENDOR*20261225*1200*813*X*004010~ST*812*0001~BCD*20261225*ADJ1*I*2500*C~SE*3*0001~GE*1*813~IEA*1*000000813~",
+			want: "ERR_GS01_ST01_MISMATCH",
+		},
+		{
+			name: "832_valid_SC_CTT",
+			raw:  "ISA*00*          *00*          *ZZ*VENDOR         *ZZ*RETAILER       *261225*1200*U*00401*000000832*0*P*>~GS*SC*VENDOR*RETAILER*20261225*1200*832*X*004010~ST*832*0001~BCT*PC*CAT1~LIN*1*UP*012345678905~CTP**RES*19.99~CTT*1~SE*6*0001~GE*1*832~IEA*1*000000832~",
+		},
+		{
+			name: "832_CTT_mismatch",
+			raw:  "ISA*00*          *00*          *ZZ*VENDOR         *ZZ*RETAILER       *261225*1200*U*00401*000000833*0*P*>~GS*SC*VENDOR*RETAILER*20261225*1200*833*X*004010~ST*832*0001~BCT*PC*CAT1~LIN*1*UP*012345678905~CTP**RES*19.99~CTT*3~SE*6*0001~GE*1*833~IEA*1*000000833~",
+			want: "ERR_CTT01_COUNT_MISMATCH",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ic, err := Parse([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			issues := Validate(ic)
+			sRep, err := StreamValidate(strings.NewReader(tc.raw), StreamOptions{})
+			if err != nil {
+				t.Fatalf("StreamValidate: %v", err)
+			}
+			streamIssues := sRep.Issues
+			if tc.want == "" {
+				if HasErrors(issues) || HasErrors(streamIssues) {
+					t.Fatalf("expected no errors, validate=%+v stream=%+v", issues, streamIssues)
+				}
+				return
+			}
+			hasCode := func(list []Issue, code string) bool {
+				for _, iss := range list {
+					if iss.Code == code {
+						return true
+					}
+				}
+				return false
+			}
+			if !hasCode(issues, tc.want) || !hasCode(streamIssues, tc.want) {
+				t.Fatalf("expected %s in both validate and stream: validate=%+v stream=%+v", tc.want, issues, streamIssues)
+			}
+		})
+	}
+}

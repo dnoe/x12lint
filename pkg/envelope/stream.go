@@ -1682,7 +1682,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 							expected = po1Count
 						case "810":
 							expected = it1Count
-						case "846":
+						case "846", "852", "832":
 							expected = linCount
 						case "860", "865":
 							expected = pocCount
