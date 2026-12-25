@@ -142,7 +142,7 @@ func Run(ctx context.Context, cfg Config) (*SuiteReport, error) {
 
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
-		ua = "x12conform/0.3.11"
+		ua = "x12conform/0.3.12"
 	}
 
 	r := &runner{

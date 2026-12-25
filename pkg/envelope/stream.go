@@ -171,13 +171,16 @@ func checkStreamSegmentBounds(seg []byte, elemSep byte) (tooManyElems bool, elem
 }
 
 // readStreamBinarySegment handles BIN*<len>*<raw>~ and BDS*<filter>*<len>*<raw>~ from br.
-func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes int, scratch *[]byte) (raw []byte, readBytes int64, isBin bool, err error) {
+// When EOF occurs before the declared payload length completes or the byte at the declared
+// terminator offset is not delims.Segment, it returns the already-read bytes in pushback
+// so the caller can fall back to normal segment scanning (matching Parse in lexer.go).
+func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes int, scratch *[]byte) (raw []byte, readBytes int64, isBin bool, pushback []byte, err error) {
 	peek, pErr := br.Peek(64)
 	if pErr != nil && !errors.Is(pErr, io.EOF) && len(peek) == 0 {
-		return nil, 0, false, nil
+		return nil, 0, false, nil, nil
 	}
 	if len(peek) < 4 || peek[3] != delims.Element {
-		return nil, 0, false, nil
+		return nil, 0, false, nil, nil
 	}
 	var lenFieldIdx int
 	if peek[0] == 'B' && peek[1] == 'I' && peek[2] == 'N' {
@@ -185,51 +188,77 @@ func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes in
 	} else if peek[0] == 'B' && peek[1] == 'D' && peek[2] == 'S' {
 		lenFieldIdx = 2
 	} else {
-		return nil, 0, false, nil
+		return nil, 0, false, nil, nil
 	}
 
 	cur := 4
 	for f := 1; f < lenFieldIdx; f++ {
 		rel := bytes.IndexByte(peek[cur:], delims.Element)
 		if rel < 0 {
-			return nil, 0, false, nil
+			return nil, 0, false, nil, nil
 		}
 		if bytes.IndexByte(peek[cur:cur+rel], delims.Segment) >= 0 {
-			return nil, 0, false, nil
+			return nil, 0, false, nil, nil
 		}
 		cur += rel + 1
 	}
 	lenEndRel := bytes.IndexByte(peek[cur:], delims.Element)
 	if lenEndRel <= 0 || lenEndRel > 18 {
-		return nil, 0, false, nil
+		return nil, 0, false, nil, nil
 	}
 	var binLen int64
 	for _, c := range peek[cur : cur+lenEndRel] {
 		if c < '0' || c > '9' {
-			return nil, 0, false, nil
+			return nil, 0, false, nil, nil
 		}
 		binLen = binLen*10 + int64(c-'0')
 		if binLen > int64(maxBinBytes) {
-			return nil, 0, true, fmt.Errorf("%w: binary segment length %d exceeds max %d bytes", ErrLimitsExceeded, binLen, maxBinBytes)
+			return nil, 0, true, nil, fmt.Errorf("%w: binary segment length %d exceeds max %d bytes", ErrLimitsExceeded, binLen, maxBinBytes)
 		}
 	}
 	headerLen := cur + lenEndRel + 1
 	totalNeed := int64(headerLen) + binLen + 1
+	// Grow incrementally instead of upfront-allocating up to maxBinBytes on truncated inputs.
+	const initCap = 4096
+	const maxChunk = 64 * 1024
+	wantInit := int(totalNeed)
+	if wantInit > initCap {
+		wantInit = initCap
+	}
 	buf := (*scratch)[:0]
-	if cap(buf) < int(totalNeed) {
-		buf = make([]byte, int(totalNeed))
-	} else {
-		buf = buf[:int(totalNeed)]
+	if cap(buf) < wantInit {
+		buf = make([]byte, 0, wantInit)
 	}
-	n, readErr := io.ReadFull(br, buf)
-	if readErr != nil {
-		return nil, int64(n), false, readErr
+	var chunk [maxChunk]byte
+	for int64(len(buf)) < totalNeed {
+		rem := totalNeed - int64(len(buf))
+		toRead := int64(len(chunk))
+		if rem < toRead {
+			toRead = rem
+		}
+		n, readErr := br.Read(chunk[:toRead])
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if int64(len(buf)) < totalNeed {
+					pb := make([]byte, len(buf))
+					copy(pb, buf)
+					return nil, 0, false, pb, nil
+				}
+				break
+			}
+			return nil, int64(len(buf)), false, nil, readErr
+		}
 	}
-	if buf[n-1] != delims.Segment {
-		return nil, int64(n), true, fmt.Errorf("%w: binary segment missing terminator at declared offset %d", ErrLimitsExceeded, binLen)
+	if buf[len(buf)-1] != delims.Segment {
+		pb := make([]byte, len(buf))
+		copy(pb, buf)
+		return nil, 0, false, pb, nil
 	}
 	*scratch = buf
-	return buf[:n-1], int64(n), true, nil
+	return buf[:len(buf)-1], int64(len(buf)), true, nil, nil
 }
 
 func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64, error) {
@@ -636,8 +665,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		}
 
 		// Handle length-prefixed binary BIN / BDS segments.
-		if rawBin, nBin, isBin, binErr := readStreamBinarySegment(br, delims, DefaultLimits.MaxBinaryElementBytes, &scratch); binErr != nil {
+		if rawBin, nBin, isBin, pushback, binErr := readStreamBinarySegment(br, delims, DefaultLimits.MaxBinaryElementBytes, &scratch); binErr != nil {
 			return nil, binErr
+		} else if len(pushback) > 0 {
+			br = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(pushback), br), 256*1024)
 		} else if isBin {
 			rep.Bytes += nBin
 			rep.Segments++
@@ -858,7 +889,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				gs03 := strings.TrimSpace(gs03Raw)
 				gs04 := strings.TrimSpace(gs04Raw)
 				gs05 := strings.TrimSpace(gs05Raw)
-				gs06 = truncateStrForDiag(strings.TrimSpace(gs06Raw), 16)
+				gs06 = strings.TrimSpace(gs06Raw)
 				gs07 := strings.TrimSpace(gs07Raw)
 				gs08 := strings.TrimSpace(gs08Raw)
 
@@ -929,10 +960,10 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 				if gs06 != "" {
 					if _, dup := seenGS06[gs06]; dup {
 						addIssue(Issue{
-							SegmentID: "GS", ElementPos: 6, BadVal: gs06,
+							SegmentID: "GS", ElementPos: 6, BadVal: truncateStrForDiag(gs06, maxDiagSnippetLen),
 							Code: "ERR_DUPLICATE_GS06", Severity: "error", Category: "syntax",
 							Scope: "group", AK9Code: "6",
-							Message: fmt.Sprintf("Duplicate functional group control number GS06=%q", gs06),
+							Message: fmt.Sprintf("Duplicate functional group control number GS06=%q", truncateStrForDiag(gs06, maxDiagSnippetLen)),
 						})
 					} else if len(seenGS06) < 100_000 {
 						seenGS06[gs06] = struct{}{}
@@ -1180,7 +1211,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 						Severity:   "error",
 						Category:   "syntax",
 						Scope:      "group",
-						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", truncateStrForDiag(ge02, maxDiagSnippetLen), gs06),
+						Message:    fmt.Sprintf("GE02 control number %q does not match GS06 %q", truncateStrForDiag(ge02, maxDiagSnippetLen), truncateStrForDiag(gs06, maxDiagSnippetLen)),
 					})
 				}
 				inGroup = false

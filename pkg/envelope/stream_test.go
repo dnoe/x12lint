@@ -147,3 +147,63 @@ func TestStreamValidateBoundedMemoryOversizedST02AndElements(t *testing.T) {
 		t.Fatal("expected ErrLimitsExceeded for >4 MiB segment")
 	}
 }
+
+func TestStreamValidateTruncatedBINAndLongMatchingGS06(t *testing.T) {
+	// 1. Truncated BIN declaring 8 MiB payload must not allocate 8 MiB or return fatal EOF.
+	truncBIN := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PO*SENDER123*PAYER456*20261222*0900*1*X*005010~" +
+		"ST*850*0001~" +
+		"BIN*8388608*x"
+	runtime.GC()
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	rep, err := StreamValidate(strings.NewReader(truncBIN), StreamOptions{})
+	runtime.ReadMemStats(&m1)
+	if err != nil {
+		t.Fatalf("StreamValidate(truncBIN) returned fatal error: %v", err)
+	}
+	if alloc := m1.TotalAlloc - m0.TotalAlloc; alloc >= 4<<20 {
+		t.Fatalf("truncated BIN allocated %d bytes (expected < 4 MiB)", alloc)
+	}
+	if rep.Interchanges != 1 || rep.Groups != 1 || rep.Sets != 1 {
+		t.Fatalf("unexpected counts for truncated BIN: %+v", rep)
+	}
+
+	// 2. BIN whose declared offset lacks a segment terminator falls back cleanly like Parse.
+	badTermBIN := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PO*SENDER123*PAYER456*20261222*0900*1*X*005010~" +
+		"ST*850*0001~BIN*5*abcdeFOO~SE*3*0001~GE*1*1~IEA*1*000000001~"
+	repBadTerm, err := StreamValidate(strings.NewReader(badTermBIN), StreamOptions{})
+	if err != nil {
+		t.Fatalf("StreamValidate(badTermBIN) returned fatal error: %v", err)
+	}
+	icBadTerm, err := Parse([]byte(badTermBIN))
+	if err != nil {
+		t.Fatalf("Parse(badTermBIN) failed: %v", err)
+	}
+	if repBadTerm.Segments != int64(len(icBadTerm.RawSegments)) {
+		t.Fatalf("segment count mismatch: stream=%d parse=%d", repBadTerm.Segments, len(icBadTerm.RawSegments))
+	}
+
+	// 3. Matching >16-char GS06/GE02 must emit ERR_GS06_INVALID but NOT false-positive ERR_GE02_CONTROL_MISMATCH.
+	longCtrl := "12345678901234567890"
+	longGS := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PO*SENDER123*PAYER456*20261222*0900*" + longCtrl + "*X*005010~" +
+		"ST*850*0001~SE*2*0001~GE*1*" + longCtrl + "~IEA*1*000000001~"
+	repLong, err := StreamValidate(strings.NewReader(longGS), StreamOptions{})
+	if err != nil {
+		t.Fatalf("StreamValidate(longGS) failed: %v", err)
+	}
+	var sawGS06Invalid, sawGE02Mismatch bool
+	for _, iss := range repLong.Issues {
+		if iss.Code == "ERR_GS06_INVALID" {
+			sawGS06Invalid = true
+		}
+		if iss.Code == "ERR_GE02_CONTROL_MISMATCH" {
+			sawGE02Mismatch = true
+		}
+	}
+	if !sawGS06Invalid || sawGE02Mismatch {
+		t.Fatalf("expected ERR_GS06_INVALID=true and ERR_GE02_CONTROL_MISMATCH=false, got issues=%+v", repLong.Issues)
+	}
+}

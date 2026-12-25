@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Release version tag (e.g. `v0.3.11`), `latest`, or `source` to build from the action repository."
+    description: "Release version tag (e.g. `v0.3.12`), `latest`, or `source` to build from the action repository."
     required: false
     default: "latest"
 
@@ -44,7 +44,7 @@ runs:
           ""|latest|source) ;;
           *)
             if ! [[ "${INPUT_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::Invalid version input '${INPUT_VERSION}'. Expected 'latest', 'source', or a semver tag like 'v0.3.11'."
+              echo "::error::Invalid version input '${INPUT_VERSION}'. Expected 'latest', 'source', or a semver tag like 'v0.3.12'."
               exit 1
             fi
             ;;

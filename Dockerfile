@@ -3,7 +3,7 @@ ARG TARGETOS=linux
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
-ARG VERSION=0.3.11
+ARG VERSION=0.3.12
 ARG COMMIT=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/x12lint ./cmd/x12lint
 
