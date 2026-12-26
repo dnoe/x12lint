@@ -131,9 +131,11 @@ func ExtractDelimiters(buf []byte) (Delimiters, []string, error) {
 	if isa16Idx+2 < len(buf) && isValidDelim(segTerm) && isAlphaNumOrSpace(buf[isa16Idx+2]) {
 		// Standard case: e.g. ":~GS" -> buf[isa16Idx+2] is 'G'.
 	}
-	if isa16Idx+2 < len(buf) && (buf[isa16Idx+1] == ':' || buf[isa16Idx+1] == '>') && isValidSegTerm(buf[isa16Idx+2]) {
-		// e.g. ISA*...*>>~ or ISA*...*> ~ where ISA16 had >1 char followed by the real terminator.
-		if buf[isa16Idx+2] != '\r' && buf[isa16Idx+2] != '\n' && buf[isa16Idx+2] != elemSep {
+	if isa16Idx+2 < len(buf) && isValidDelim(segTerm) && isValidDelim(buf[isa16Idx+2]) {
+		// Reject multi-char ISA16 using any valid delimiter bytes before the real terminator
+		// (e.g. ISA*...*:!~GS, ISA*...*^^~GS, ISA*...*>.~GS), while allowing blank segment
+		// terminators (b2 == segTerm).
+		if buf[isa16Idx+2] != segTerm && buf[isa16Idx+2] != elemSep {
 			return Delimiters{}, nil, ErrInvalidDelimiter
 		}
 	}

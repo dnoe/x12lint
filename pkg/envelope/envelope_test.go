@@ -256,6 +256,10 @@ func TestDelimiterCollisionsAndAlphanumericRejected(t *testing.T) {
 		// Duplicate ASCII Information Separators must still be rejected.
 		"ISA\x1d00\x1d          \x1d00\x1d          \x1dZZ\x1dACME           \x1dZZ\x1dTARGET         \x1d261208\x1d1200\x1d\x1e\x1d00501\x1d000000777\x1d0\x1dP\x1d\x1d\x1cGS\x1dPO\x1c",
 		"ISA\x1d00\x1d          \x1d00\x1d          \x1dZZ\x1dACME           \x1dZZ\x1dTARGET         \x1d261208\x1d1200\x1d\x1d\x1d00501\x1d000000777\x1d0\x1dP\x1d\x1f\x1cGS\x1dPO\x1c",
+		// Multi-char ISA16 using arbitrary valid delimiter bytes before the real terminator.
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*^!~GS*PO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*.^~GS*PO~",
+		"ISA*00*          *00*          *ZZ*ACME           *ZZ*TARGET         *261208*1200*U*00401*000000777*0*P*:\x1f~GS*PO~",
 	}
 	for _, hdr := range badHeaders {
 		if _, _, err := ExtractDelimiters([]byte(hdr)); !errors.Is(err, ErrInvalidDelimiter) {

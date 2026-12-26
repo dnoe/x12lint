@@ -3,6 +3,7 @@ package envelope
 import (
 	"bytes"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -205,5 +206,55 @@ func TestStreamValidateTruncatedBINAndLongMatchingGS06(t *testing.T) {
 	}
 	if !sawGS06Invalid || sawGE02Mismatch {
 		t.Fatalf("expected ERR_GS06_INVALID=true and ERR_GE02_CONTROL_MISMATCH=false, got issues=%+v", repLong.Issues)
+	}
+}
+
+func TestStreamValidateMalformedBINFlatMemoryAndLongBDSHeader(t *testing.T) {
+	// 1. 1 MiB of repeated malformed BIN*1*X!~ must stay O(1) RAM (< 2 MiB total alloc) with flat pushback.
+	hdr := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PI*SENDER123*PAYER456*20261222*0900*1*X*005010~ST*275*0001~"
+	const unit = "BIN*1*X!~"
+	reps := (1024 * 1024) / len(unit)
+	var b strings.Builder
+	b.Grow(len(hdr) + reps*len(unit) + 64)
+	b.WriteString(hdr)
+	for i := 0; i < reps; i++ {
+		b.WriteString(unit)
+	}
+	b.WriteString("SE*" + strconv.Itoa(reps+2) + "*0001~GE*1*1~IEA*1*000000001~")
+	payload := b.String()
+
+	runtime.GC()
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	rep, err := StreamValidate(strings.NewReader(payload), StreamOptions{MaxIssues: 50})
+	runtime.ReadMemStats(&m1)
+	if err != nil {
+		t.Fatalf("StreamValidate(malformed BIN storm) failed: %v", err)
+	}
+	alloc := m1.TotalAlloc - m0.TotalAlloc
+	if alloc >= 2*1024*1024 {
+		t.Fatalf("malformed BIN storm allocated %d bytes (expected < 2 MiB)", alloc)
+	}
+	if rep.Segments != int64(reps+6) {
+		t.Fatalf("expected %d segments, got %d", reps+6, rep.Segments)
+	}
+
+	// 2. Valid BDS segment with BDS01 filter identifier + BDS02 length > 64 bytes and embedded '~' in raw payload.
+	longFilter := strings.Repeat("Z", 120)
+	binPayload := "abc~def*ghi~jkl"
+	bdsDoc := "ISA*00*          *00*          *ZZ*SENDER123      *ZZ*PAYER456       *261222*0900*^*00501*000000001*0*P*:~" +
+		"GS*PI*SENDER123*PAYER456*20261222*0900*1*X*005010~ST*275*0001~" +
+		"BDS*" + longFilter + "*" + strconv.Itoa(len(binPayload)) + "*" + binPayload + "~" +
+		"SE*3*0001~GE*1*1~IEA*1*000000001~"
+	repBDS, err := StreamValidate(strings.NewReader(bdsDoc), StreamOptions{})
+	if err != nil {
+		t.Fatalf("StreamValidate(long BDS header) failed: %v", err)
+	}
+	if repBDS.TotalErrors != 0 {
+		t.Fatalf("expected 0 errors for valid long-header BDS, got %d: %+v", repBDS.TotalErrors, repBDS.Issues)
+	}
+	if repBDS.Segments != 7 {
+		t.Fatalf("expected 7 segments for long-header BDS, got %d", repBDS.Segments)
 	}
 }

@@ -170,12 +170,169 @@ func checkStreamSegmentBounds(seg []byte, elemSep byte) (tooManyElems bool, elem
 	return false, false, 0
 }
 
+// streamReader wraps a single 256 KiB *bufio.Reader with a flat, reusable
+// pushback buffer so malformed BIN/BDS recovery never nests bufio.Reader or
+// io.MultiReader layers (guaranteeing O(1) memory and depth-1 stack).
+type streamReader struct {
+	br         *bufio.Reader
+	pb         []byte
+	pos        int
+	peekBuf    []byte
+	lastFromPB bool
+	lastValid  bool
+}
+
+func newStreamReader(r io.Reader, size int) *streamReader {
+	return &streamReader{br: bufio.NewReaderSize(r, size)}
+}
+
+func (sr *streamReader) Peek(n int) ([]byte, error) {
+	rem := len(sr.pb) - sr.pos
+	if rem == 0 {
+		return sr.br.Peek(n)
+	}
+	if rem >= n {
+		return sr.pb[sr.pos : sr.pos+n], nil
+	}
+	tail, err := sr.br.Peek(n - rem)
+	sr.peekBuf = append(sr.peekBuf[:0], sr.pb[sr.pos:]...)
+	sr.peekBuf = append(sr.peekBuf, tail...)
+	return sr.peekBuf, err
+}
+
+func (sr *streamReader) Discard(n int) (int, error) {
+	sr.lastValid = false
+	if n <= 0 {
+		return 0, nil
+	}
+	rem := len(sr.pb) - sr.pos
+	if rem > 0 {
+		if n <= rem {
+			sr.pos += n
+			if sr.pos == len(sr.pb) {
+				sr.pb = sr.pb[:0]
+				sr.pos = 0
+			}
+			return n, nil
+		}
+		sr.pb = sr.pb[:0]
+		sr.pos = 0
+		m, err := sr.br.Discard(n - rem)
+		return rem + m, err
+	}
+	return sr.br.Discard(n)
+}
+
+func (sr *streamReader) ReadByte() (byte, error) {
+	if sr.pos < len(sr.pb) {
+		b := sr.pb[sr.pos]
+		sr.pos++
+		sr.lastFromPB = true
+		sr.lastValid = true
+		return b, nil
+	}
+	if len(sr.pb) > 0 {
+		sr.pb = sr.pb[:0]
+		sr.pos = 0
+	}
+	b, err := sr.br.ReadByte()
+	if err == nil {
+		sr.lastFromPB = false
+		sr.lastValid = true
+	} else {
+		sr.lastValid = false
+	}
+	return b, err
+}
+
+func (sr *streamReader) UnreadByte() error {
+	if !sr.lastValid {
+		return bufio.ErrInvalidUnreadByte
+	}
+	sr.lastValid = false
+	if sr.lastFromPB {
+		sr.pos--
+		return nil
+	}
+	return sr.br.UnreadByte()
+}
+
+func (sr *streamReader) Read(p []byte) (int, error) {
+	sr.lastValid = false
+	if sr.pos < len(sr.pb) {
+		n := copy(p, sr.pb[sr.pos:])
+		sr.pos += n
+		if sr.pos == len(sr.pb) {
+			sr.pb = sr.pb[:0]
+			sr.pos = 0
+		}
+		return n, nil
+	}
+	return sr.br.Read(p)
+}
+
+func (sr *streamReader) ReadSlice(delim byte) ([]byte, error) {
+	sr.lastValid = false
+	if sr.pos < len(sr.pb) {
+		rem := sr.pb[sr.pos:]
+		if idx := bytes.IndexByte(rem, delim); idx >= 0 {
+			line := rem[:idx+1]
+			sr.pos += idx + 1
+			if sr.pos == len(sr.pb) {
+				sr.pb = sr.pb[:0]
+				sr.pos = 0
+			}
+			return line, nil
+		}
+		sr.pos = len(sr.pb)
+		return rem, bufio.ErrBufferFull
+	}
+	if len(sr.pb) > 0 {
+		sr.pb = sr.pb[:0]
+		sr.pos = 0
+	}
+	return sr.br.ReadSlice(delim)
+}
+
+// Prepend pushes unread bytes back ahead of the remaining cursor without wrapping sr.br.
+// data must not alias sr.pb.
+func (sr *streamReader) Prepend(data []byte) {
+	sr.lastValid = false
+	if len(data) == 0 {
+		return
+	}
+	if sr.pos >= len(sr.pb) {
+		sr.pb = append(sr.pb[:0], data...)
+		sr.pos = 0
+		return
+	}
+	if len(data) <= sr.pos {
+		sr.pos -= len(data)
+		copy(sr.pb[sr.pos:], data)
+		return
+	}
+	rem := sr.pb[sr.pos:]
+	need := len(data) + len(rem)
+	if cap(sr.pb) >= need {
+		copy(sr.pb[len(data):need], rem)
+		copy(sr.pb[:len(data)], data)
+		sr.pb = sr.pb[:need]
+		sr.pos = 0
+		return
+	}
+	combined := make([]byte, need)
+	copy(combined, data)
+	copy(combined[len(data):], rem)
+	sr.pb = combined
+	sr.pos = 0
+}
+
 // readStreamBinarySegment handles BIN*<len>*<raw>~ and BDS*<filter>*<len>*<raw>~ from br.
 // When EOF occurs before the declared payload length completes or the byte at the declared
 // terminator offset is not delims.Segment, it returns the already-read bytes in pushback
 // so the caller can fall back to normal segment scanning (matching Parse in lexer.go).
-func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes int, scratch *[]byte) (raw []byte, readBytes int64, isBin bool, pushback []byte, err error) {
-	peek, pErr := br.Peek(64)
+func readStreamBinarySegment(br *streamReader, delims Delimiters, maxBinBytes int, scratch *[]byte) (raw []byte, readBytes int64, isBin bool, pushback []byte, err error) {
+	peek, pErr := br.Peek(512)
 	if pErr != nil && !errors.Is(pErr, io.EOF) && len(peek) == 0 {
 		return nil, 0, false, nil, nil
 	}
@@ -229,23 +386,41 @@ func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes in
 	if cap(buf) < wantInit {
 		buf = make([]byte, 0, wantInit)
 	}
-	var chunk [maxChunk]byte
 	for int64(len(buf)) < totalNeed {
 		rem := totalNeed - int64(len(buf))
-		toRead := int64(len(chunk))
+		toRead := int64(maxChunk)
 		if rem < toRead {
 			toRead = rem
 		}
-		n, readErr := br.Read(chunk[:toRead])
+		avail := cap(buf) - len(buf)
+		if avail == 0 {
+			nextCap := cap(buf) * 2
+			if nextCap < 4096 {
+				nextCap = 4096
+			}
+			if int64(nextCap) > totalNeed {
+				nextCap = int(totalNeed)
+			}
+			if nextCap < len(buf)+int(toRead) {
+				nextCap = len(buf) + int(toRead)
+			}
+			nb := make([]byte, len(buf), nextCap)
+			copy(nb, buf)
+			buf = nb
+			avail = cap(buf) - len(buf)
+		}
+		if int64(avail) < toRead {
+			toRead = int64(avail)
+		}
+		n, readErr := br.Read(buf[len(buf) : len(buf)+int(toRead)])
 		if n > 0 {
-			buf = append(buf, chunk[:n]...)
+			buf = buf[:len(buf)+n]
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				if int64(len(buf)) < totalNeed {
-					pb := make([]byte, len(buf))
-					copy(pb, buf)
-					return nil, 0, false, pb, nil
+					*scratch = buf
+					return nil, 0, false, buf, nil
 				}
 				break
 			}
@@ -253,15 +428,14 @@ func readStreamBinarySegment(br *bufio.Reader, delims Delimiters, maxBinBytes in
 		}
 	}
 	if buf[len(buf)-1] != delims.Segment {
-		pb := make([]byte, len(buf))
-		copy(pb, buf)
-		return nil, 0, false, pb, nil
+		*scratch = buf
+		return nil, 0, false, buf, nil
 	}
 	*scratch = buf
 	return buf[:len(buf)-1], int64(len(buf)), true, nil, nil
 }
 
-func readSegment(br *bufio.Reader, segTerm byte, scratch *[]byte) ([]byte, int64, error) {
+func readSegment(br *streamReader, segTerm byte, scratch *[]byte) ([]byte, int64, error) {
 	line, err := br.ReadSlice(segTerm)
 	if err == nil {
 		if len(line)-1 > maxStreamSegBytes {
@@ -328,7 +502,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 	if maxIssues <= 0 {
 		maxIssues = 1000
 	}
-	br := bufio.NewReaderSize(r, 256*1024)
+	br := newStreamReader(r, 256*1024)
 	rep := &StreamReport{}
 
 	addIssue := func(iss Issue) {
@@ -668,7 +842,7 @@ func StreamValidate(r io.Reader, opts StreamOptions) (*StreamReport, error) {
 		if rawBin, nBin, isBin, pushback, binErr := readStreamBinarySegment(br, delims, DefaultLimits.MaxBinaryElementBytes, &scratch); binErr != nil {
 			return nil, binErr
 		} else if len(pushback) > 0 {
-			br = bufio.NewReaderSize(io.MultiReader(bytes.NewReader(pushback), br), 256*1024)
+			br.Prepend(pushback)
 		} else if isBin {
 			rep.Bytes += nBin
 			rep.Segments++
